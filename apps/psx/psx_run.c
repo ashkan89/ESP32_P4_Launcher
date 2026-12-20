@@ -12,7 +12,7 @@
  *          L/R = L1/R1, Select/Start; Select + L / Select + R = L2 / R2.
  *          The left screen edge = menu, the right edge = volume (X / Y are game buttons)
  *   JIT    executable PSRAM from the launcher (papp_code_alloc, MEM v2), else the interpreter;
- *          SAVE_DIR/nojit = interpreter
+ *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code as on v1.x chips (no Zb*, no PIE)
  *   BIOS   /sd/roms/psx/scph5501.bin (or scph1001, scph5500, scph5502, scph7001, scph101,
  *          psxonpsp660) when present, else the core's HLE BIOS
  *   cards  memory card 1 = SAVE_DIR/<disc>.srm (written when it changes, and on exit);
@@ -42,12 +42,13 @@ void rv32rec_code_usage(uint32_t *used, uint32_t *size, uint32_t *flushes, uint3
 extern bool psx_nojit, psx_gpu_thread_off;
 extern unsigned psx_code_bytes;
 extern uint32_t psx_gpu_wait_us;
-extern int rv32rec_zb;                                  /* rv32rec_gen.c: Zba/Zbb/Zbs in generated code */
+extern int rv32rec_zb, rv32rec_pie;                     /* rv32rec_gen.c: Zba/Zbb/Zbs, PIE in generated code */
 
 /* ── libretro callbacks ────────────────────────────────────────────────── */
 
 static const struct retro_core_option_v2_definition *s_core_options;
 static bool s_drc = true;
+static bool s_hires;                                    /* SAVE_DIR/hires */
 
 static const struct { const char *key, *value; } s_options[] = {
     { "pcsx_rearmed_bios", "auto" },                    /* a real BIOS if it's on the card, else HLE */
@@ -56,7 +57,7 @@ static const struct { const char *key, *value; } s_options[] = {
     { "pcsx_rearmed_frameskip_threshold", "30" },
     { "pcsx_rearmed_rgb32_output", "disabled" },
     { "pcsx_rearmed_gpu_thread_rendering", "enabled" },
-    { "pcsx_rearmed_scale_hires", "disabled" },
+    { "pcsx_rearmed_scale_hires", "enabled" },          /* 512/640-wide and 480-line frames shown at 320x240 */
     { "pcsx_rearmed_show_bios_bootlogo", "disabled" },
     { "pcsx_rearmed_memcard2", "disabled" },
     { "pcsx_rearmed_multitap", "disabled" },
@@ -107,6 +108,10 @@ static bool environment(unsigned cmd, void *data)
             v->value = s_drc ? "enabled" : "disabled";
             return true;
         }
+        if (!strcmp(v->key, "pcsx_rearmed_scale_hires")) {    /* SAVE_DIR/hires = full-size high-res frames */
+            v->value = s_hires ? "disabled" : "enabled";
+            return true;
+        }
         for (size_t i = 0; i < sizeof(s_options) / sizeof(s_options[0]); i++)
             if (!strcmp(v->key, s_options[i].key)) {
                 v->value = s_options[i].value;
@@ -149,9 +154,9 @@ static bool environment(unsigned cmd, void *data)
     }
 }
 
-static int s_frames, s_shown;
+static int s_frames, s_shown, s_skip_asked;         /* skip_asked: frames run with the sound queue low */
 static unsigned s_w, s_h;
-static int64_t s_video_us, s_audio_us;
+static int64_t s_video_us, s_audio_us, s_run_us;
 
 static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 {
@@ -325,11 +330,14 @@ void psx_run(const char *disc)
     save_paths(disc);
     psx_nojit = file_exists(SAVE_DIR "/nojit");
     psx_gpu_thread_off = file_exists(SAVE_DIR "/nogputhread");
+    s_hires = file_exists(SAVE_DIR "/hires");
     int rev = papp_chip_rev();
     papp_log("PSX: chip rev %d, PSRAM free %u KB%s%s\n", rev, (unsigned)(papp_mem_free_size(PAPP_MEM_LARGE) >> 10),
              psx_nojit ? ", JIT off (nojit)" : "", psx_gpu_thread_off ? ", GPU thread off (nogputhread)" : "");
     s_drc = !psx_nojit;
-    rv32rec_zb = rev >= 300;                            /* v1.x chips fault on Zba / Zbb / Zbs */
+    /* v1.x chips fault on Zba / Zbb / Zbs and on the v3.x PIE encoding; SAVE_DIR/v1jit = the same on v3.x */
+    rv32rec_zb = rv32rec_pie = rev >= 300 && !file_exists(SAVE_DIR "/v1jit");
+    papp_log("PSX: generated code %s\n", rv32rec_zb ? "with Zba/Zbb/Zbs and PIE (v3.x)" : "in plain RV32IMC (v1.x)");
     odroid_input_xy_menu_disable = true;                /* X / Y are Triangle / Square */
 
     retro_set_environment(environment);
@@ -389,8 +397,11 @@ void psx_run(const char *disc)
         if (s_audio_status) {
             int ms = odroid_audio_queued_ms();
             if (ms >= 0) s_audio_status(true, (unsigned)(ms > 100 ? 100 : ms), ms < SKIP_BELOW_MS);
+            if (ms >= 0 && ms < SKIP_BELOW_MS) s_skip_asked++;
         }
+        int64_t run_t = papp_time_us();
         retro_run();
+        s_run_us += papp_time_us() - run_t;
         stat_frames++;
 
         int64_t now = papp_time_us();
@@ -399,17 +410,17 @@ void psx_run(const char *disc)
             if (psx_code_bytes) rv32rec_code_usage(&used, &size, &flushes, &drops, &compiles);
             uint32_t wait = psx_gpu_wait_us;
             double secs = (now - stat_t) / 1e6;
-            papp_log("PSX: %.1f fps (%d shown) %ux%u, video %d ms, audio wait %d ms (%u Hz out), GPU wait %u ms, "
+            papp_log("PSX: %.1f fps (%d shown, %d skip asked) %ux%u, run %d ms, video %d ms, audio wait %d ms (%u Hz out), GPU wait %u ms, "
                      "JIT %u/%u KB, %u flushes\n",
-                     stat_frames / secs, s_shown, s_w, s_h, (int)(s_video_us / 1000), (int)(s_audio_us / 1000),
+                     stat_frames / secs, s_shown, s_skip_asked, s_w, s_h, (int)(s_run_us / 1000), (int)(s_video_us / 1000), (int)(s_audio_us / 1000),
                      (unsigned)(s_audio_frames / secs), (unsigned)((wait - last_wait) / 1000),
                      (unsigned)(used / 1024), (unsigned)(size / 1024), (unsigned)flushes);
             last_wait = wait;
-            s_video_us = s_audio_us = 0;
+            s_video_us = s_audio_us = s_run_us = 0;
             s_audio_frames = 0;
             stat_t = now;
             stat_frames = 0;
-            s_shown = 0;
+            s_shown = s_skip_asked = 0;
         }
         if (now - srm_t >= 3000000) {
             srm_t = now;

@@ -1,0 +1,109 @@
+# PlayStation (apps/psx)
+
+PCSX ReARMed as ported to the ESP32-P4 by Midworld Kim ([midworld/pcsx-esp32](https://github.com/midworld/pcsx-esp32)),
+with its RV32 dynamic recompiler, as a launcher app (`emu.psx`).
+
+    python apps/psx/build.py          -> build/apps/psx/psx.papp (also: python apps/build_all.py psx)
+    PSX_CODE_KB=8192 python apps/psx/build.py   (JIT code cache, default 4096 KB)
+
+## Sources
+
+| Part | From | License |
+| --- | --- | --- |
+| `core/core/` | notaz/pcsx_rearmed `8b6c163` as kept in pcsx-esp32 (`components/pcsx/core`, with midworld's port changes) | GPL-2.0-or-later (`core/core/COPYING`); `gte_divider.c` BSD-3-Clause |
+| `core/rv32rec/` | pcsx-esp32 `dd84609` `components/pcsx/rv32rec` (RV32 recompiler) | GPL-3.0-or-later (`core/COPYING`) |
+| `core/unai/`, `core/spu/` | pcsx-esp32 `dd84609` (fast sprite and fill paths, SPU glue) | GPL-3.0-or-later |
+| `core/core/deps/libretro-common/include` | 4 headers (libretro.h and its helpers) | MIT |
+| `core/core/deps/libchdr/deps/miniz-3.1.2` | miniz (PBP decompression) | MIT |
+| `psx_run.c`, `psx_platform.c`, `psx_threads.c`, `compat/` | this port | GPL-3.0-or-later |
+
+`core/THIRD_PARTY_NOTICES.md` is pcsx-esp32's notice index. Left out of the copy: the other CPUs'
+recompilers (new_dynarec ARM, lightrec), the other GPU plugins (neon, gles, dfxvideo), libpicofe and the
+platform frontends, libchdr itself (no CHD support), the P4 PIE vector kernels (`unai/*pie*.S`,
+`spu_mix`, `cspace`, `mdec`, `vram`: encoded for v3.x chips only) and pcsx-esp32's own ESP-IDF
+application (`main/`, `components/p4_*`), which this frontend replaces.
+
+## On the card
+
+- Discs in `/sd/roms/psx`: `.cue` + `.bin`, `.pbp` (PSP eboot), `.iso`, `.img`, `.mdf`, `.m3u` (multi-disc).
+  No `.chd`. A `.cue` must name its `.bin` exactly as the file on the card.
+- BIOS: optional. `/sd/roms/psx/scph5501.bin` (or `scph1001`, `scph5500`, `scph5502`, `scph7001`,
+  `scph101`, `psxonpsp660`, `.bin`) is used when present; without one the core's HLE BIOS runs
+  (most games boot; no BIOS menus).
+- Saves in `/sd/odroid/data/psx`: memory card 1 = `<disc file>.srm` (written 3 s after a game changes it,
+  and on exit), save state = `<disc file>.sav` (in-game menu; the browser's Resume loads it).
+- Switches (empty files in `/sd/odroid/data/psx`): `hires` = 512/640-wide and 480-line screens at
+  full size (default: the core's `scale_hires`, shown at 320x240); `nojit` = interpreter only (~8 fps);
+  `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code as on v1.x chips (test aid on v3.x).
+
+## Controls
+
+| Pad | PlayStation |
+| --- | --- |
+| A / B / X / Y | Circle / Cross / Triangle / Square |
+| L / R | L1 / R1 |
+| Select + L / Select + R | L2 / R2 |
+| Select, Start, D-pad | Select, Start, D-pad |
+| left screen edge | in-game menu (save / load state, restart, exit) |
+| right screen edge | volume |
+
+## Port notes
+
+- **Frontend** (`psx_run.c`): the core's libretro interface on the odroid layer, as `apps/gba`:
+  video RGB565 into a surface the launcher scales (PPA), audio 44.1 kHz into `odroid_audio_submit`
+  (blocking = pacing), auto frameskip from the queued sound, in-game menu `odroid_menu.h`.
+- **JIT code** in MEM v2 executable PSRAM (`papp_code_alloc` / `papp_code_sync`, `psx_platform.c`);
+  without it (older launcher, `nojit`) the interpreter runs.
+- **psxRegs on the stack.** Generated code runs with `sp` 64 bytes under `psxRegs` and takes interrupt
+  frames in the 512 bytes below. pcsx-esp32 puts `psxRegs` in its emulator task's static stack; the
+  launcher's hardware stack guard would stop anything else. Here `psxRegs`, `rv32rec_gte_known` and
+  `rv32rec_gte_unr` are macros (`compat/psx_regs.h`, forced into every file) for a block in
+  `psx_run()`'s stack frame (`PCSX_CPU0_STACK_REGS` layout: GTE words at +880 / +884).
+- **v1.x chips** (7" / 4.3" before v3) have Zcb but not Zba, Zbb or Zbs (measured: `sh2add`, `andn`,
+  `sext.h`, `bset` raise illegal instruction on the v1 7"; all run on the v3.2 7"). The recompiler
+  emitted them in ~67 places; `rv32rec_gen.c` now writes each through `e_sh2add` / `e_andn` /
+  `e_zext_h` / `e_sext_h` / `e_minmax` / `e_clz`, which emit the instruction when `rv32rec_zb` is set
+  (chip rev >= 3.0, `papp_chip_rev()`) and plain RV32 sequences otherwise (MIN/MAX: a branch over a
+  4-byte move; CLZ: a 5-step binary search with scratch registers free at each site, or a shift loop).
+  C code is built for plain RV32IMAFC, so one `.papp` runs on both.
+- **PIE in generated code.** The RTPS and RTPT routines (GTE perspective transforms) use PIE in the
+  v3.x (`xespv`) encoding. On a v1.x chip they fault (`mcause` 31) as soon as a game's 3D starts.
+  `rv32rec_pie` (set with `rv32rec_zb`) leaves both routines out, so those ops go to the C handler;
+  MVMVA, DPCS, DCPL and GPF have no PIE and stay. DPCS / DCPL were built only when RTPS was; they now
+  key on MVMVA, which is built in the same block.
+- **High-res screens.** With the libretro frontend the core converts each frame BGR555 -> RGB565 on the
+  emulator's thread (pcsx-esp32's own frontend does it on the GPU thread). A 512x480 interlaced screen
+  (Vagrant Story's title) then ran at 34 fps on the v3 7"; with `scale_hires` (one field drawn,
+  512 -> 320 converter) it runs at 60 fps, shown in 4:3.
+- **GPU thread**: gpulib's `gpu_async.c` renders on core 1 (`psx_threads.c`: papp threads, mutexes,
+  condition variables made of a waiter count + semaphore).
+- Patches to the copied sources are marked `[P4 launcher]`.
+
+## Performance
+
+Measured with Vagrant Story (PBP) on launcher 0.51.1, from the 5 s log lines (`PSX: fps (shown, skip
+asked) ... run, video, audio wait, GPU wait`). "fps" = emulated frames per second (60 = full speed);
+"shown" = frames the game drew and the frontend presented (auto frameskip leaves some out when the
+sound queue drops under 30 ms).
+
+| Board (chip) | Generated code | Title screen (2D, 320x240 + 512x480 interlaced) | Intro / first room (3D) | Sound |
+| --- | --- | --- | --- | --- |
+| Guition 7" v3 (v3.2, COM6) | Zb + PIE | 60 fps, every frame shown | 52-59 fps, ~10 shown/s; GPU thread busy (main waits ~1 s per 5 s) | 44.1 kHz, 472 underruns in a 2.5 min run incl. loading |
+| Guition 7" (v1.0, COM10) | plain RV32IMC | 56 fps, frames shown, skip asked on all | 45-56 fps, ~6 shown/s; emulator thread busy (GPU wait 0) | runs ~7-25 % slow in 3D: audible gaps (2583 underruns in 2.5 min) |
+| M5Stack Tab5 (v1.x) | plain RV32IMC | 60 fps | 54-60 fps (build before the `scale_hires` default) | 1139 underruns in a 2 min run incl. loading |
+
+The intro movie (MDEC, 320x240): 60 fps on the v3 7" and the Tab5, 57-58 fps on the v1 7".
+Without the JIT (interpreter) it runs at ~8 fps.
+
+Where the time goes, and what would help (not done here):
+
+- **v3.x GPU.** pcsx-esp32 builds the core with Zba/Zbb/Zbs + `xespv` and adds hand-written polygon
+  spans (`PCSX_UNAI_FAST_POLYS`, `unai_poly*.S`, PIE spans), the BGR -> RGB565 conversion, SPU mixing and
+  VRAM copies in PIE. Here the GPU is the stock UNAI C code built for RV32IMAFC. Bringing those back for
+  v3.x only (per-file `-march`, picked at run time, as `tools/perf_bench`'s e3d does) is the main gain
+  left on v3 boards.
+- **v1.x CPU.** Without Zb* and PIE the generated code is longer and RTPS/RTPT run in C.
+- Hot code runs from PSRAM (the app image); pcsx-esp32 keeps its GPU spans and the recompiler's
+  dispatch in IRAM. PAPP_FAST could hold some of them.
+- Upstream's own frontend converts frames on the GPU thread (`pl_vout_async`); with `hires` on, that
+  conversion costs the emulator thread ~6 ms per 512x480 frame here.

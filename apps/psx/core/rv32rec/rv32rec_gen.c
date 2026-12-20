@@ -665,6 +665,11 @@ static int shamt(int i)
    emit plain RV32 instead. Branchy forms are written with emit32 so their offsets hold. */
 int rv32rec_zb = 1;
 
+/* [P4 launcher] The RTPS / RTPT routines use PIE in the v3.x encoding (xespv), which faults on
+   v1.x chips (mcause 31 on the Tab5 once a game's 3D starts). rv32rec_pie = 0 leaves both
+   out: those GTE ops go to the C handler; MVMVA, DPCS, DCPL and GPF (no PIE) stay. */
+int rv32rec_pie = 1;
+
 static void e_sh2add(struct gen *g, int rd, int a, int b)
 {
 	if (rv32rec_zb) { e_sh2add(g, rd, a, b); return; }
@@ -10327,11 +10332,15 @@ cold_gen size_t rv32rec_shared(void *out, u32 addr, size_t room, struct rv32rec_
 	memset(env->mvmva, 0, sizeof(env->mvmva));
 	memset(env->rtpt, 0, sizeof(env->rtpt));
 	if (env->gte_rtps && env->gte_handler && env->gte_divtab) {
-		env->rtps = addr + (u32)(g.p - (u8 *)out);
-		emit_rtps(&g, env);
+		if (rv32rec_pie) {
+			env->rtps = addr + (u32)(g.p - (u8 *)out);
+			emit_rtps(&g, env);
+		}
 		emit_mvmva(&g, env, addr, out);
-		emit_rtpt(&g, env, addr, out, 0);
-		emit_rtpt(&g, env, addr, out, 1);
+		if (rv32rec_pie) {
+			emit_rtpt(&g, env, addr, out, 0);
+			emit_rtpt(&g, env, addr, out, 1);
+		}
 	}
 	/* NCLIP: MAC0 = SX0 (SY1 - SY2) + SX1 (SY2 - SY0) + SX2 (SY0 - SY1),
 	   each product in s32. The sum is 4 t + 0..9 with t the sum of the
@@ -10557,10 +10566,10 @@ cold_gen size_t rv32rec_shared(void *out, u32 addr, size_t room, struct rv32rec_
 	   end before it; sites call this one copy) */
 	if (!env->shared_size) {
 		memset(env->dpcs, 0, sizeof(env->dpcs));
-		if (env->rtps)
+		if (env->mvmva[0])	/* [P4 launcher] was env->rtps: built with the GTE routines */
 			emit_dpcs(&g, env, addr, out, 0);
 		memset(env->dcpl, 0, sizeof(env->dcpl));
-		if (env->rtps
+		if (env->mvmva[0]	/* [P4 launcher] was env->rtps */
 #ifdef RV32REC_T1_TEST
 		    && env->gte_dcpl
 #endif
