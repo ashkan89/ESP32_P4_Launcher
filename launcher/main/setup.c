@@ -48,9 +48,9 @@ static const char *const k_step_name[ST_N] = { "welcome", "storage", "time zone"
 static const char *const k_folders[] = {
     "apps", "config", "saves", "roms",
     "roms/a26", "roms/a78", "roms/a800", "roms/arduboy", "roms/azip", "roms/c64", "roms/col", "roms/descent",
-    "roms/doom", "roms/duke3d", "roms/gb", "roms/gba", "roms/gbc", "roms/gen", "roms/gg", "roms/gw",
-    "roms/lynx", "roms/neogeo", "roms/nes", "roms/ngp", "roms/pce", "roms/quake", "roms/sms", "roms/snes",
-    "roms/spectrum", "roms/ws",
+    "roms/descent2", "roms/doom", "roms/duke3d", "roms/gb", "roms/gba", "roms/gbc", "roms/gen", "roms/gg",
+    "roms/gw", "roms/lynx", "roms/neogeo", "roms/nes", "roms/ngp", "roms/pce", "roms/quake", "roms/sms",
+    "roms/snes", "roms/spectrum", "roms/ws",
 };
 
 static int s_step = -1;                 /* -1 = closed */
