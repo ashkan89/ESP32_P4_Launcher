@@ -6,6 +6,8 @@ to it with `override_path`. Redo these changes when moving to a newer upstream v
 
 ## Changes
 
+- **CD-ROM command set (SFF-8020i, subclass 0x02)** accepted over bulk-only (0x50), alongside
+  SCSI (0x06) and UFI (0x04). The launcher uses the existing SCSI command path for optical drives.
 - **UFI command set (subclass 0x04)** accepted next to SCSI (0x06), over bulk-only (0x50) or
   CBI (Control/Bulk/Interrupt, protocol 0x00) (`msc_host.c`, interface search). The interface
   descriptor's subclass and protocol are kept in `msc_config_t`.
