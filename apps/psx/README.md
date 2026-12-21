@@ -12,15 +12,14 @@ with its RV32 dynamic recompiler, as a launcher app (`emu.psx`).
 | --- | --- | --- |
 | `core/core/` | notaz/pcsx_rearmed `8b6c163` as kept in pcsx-esp32 (`components/pcsx/core`, with midworld's port changes) | GPL-2.0-or-later (`core/core/COPYING`); `gte_divider.c` BSD-3-Clause |
 | `core/rv32rec/` | pcsx-esp32 `dd84609` `components/pcsx/rv32rec` (RV32 recompiler) | GPL-3.0-or-later (`core/COPYING`) |
-| `core/unai/`, `core/pie/`, `core/spu/` | pcsx-esp32 `dd84609` (fast sprite, fill and polygon paths with their PIE / RV32 assembly, SPU glue) | GPL-3.0-or-later |
+| `core/unai/`, `core/pie/`, `core/spu/`, `core/cspace/`, `core/vram/`, `core/mdec/` | pcsx-esp32 `dd84609` (fast sprite, fill and polygon paths with their PIE / RV32 assembly, SPU glue, the PIE kernels for frames, SPU mixing, VRAM lines and MDEC output) | GPL-3.0-or-later |
 | `core/core/deps/libretro-common/include` | 4 headers (libretro.h and its helpers) | MIT |
 | `core/core/deps/libchdr/deps/miniz-3.1.2` | miniz (PBP decompression) | MIT |
-| `psx_run.c`, `psx_platform.c`, `psx_threads.c`, `psx_gpu.c`, `compat/` | this port | GPL-3.0-or-later |
+| `psx_run.c`, `psx_platform.c`, `psx_threads.c`, `psx_pie.c`, `compat/` | this port | GPL-3.0-or-later |
 
 `core/THIRD_PARTY_NOTICES.md` is pcsx-esp32's notice index. Left out of the copy: the other CPUs'
 recompilers (new_dynarec ARM, lightrec), the other GPU plugins (neon, gles, dfxvideo), libpicofe and the
-platform frontends, libchdr itself (no CHD support), the PIE kernels outside the GPU (`spu_mix`,
-`cspace`, `mdec`, `vram`), the GPU's `PCSX_GPU_APPROX` pair forms (`*_ap.S`, `*_a2.S`, `lit8p`) and
+platform frontends, libchdr itself (no CHD support), the GPU's `PCSX_GPU_APPROX` pair forms (`*_ap.S`, `*_a2.S`, `lit8p`) and
 pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this frontend replaces.
 
 ## On the card
@@ -35,7 +34,7 @@ pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this fr
 - Switches (empty files in `/sd/odroid/data/psx`): `hires` = 512/640-wide and 480-line screens at
   full size (default: the core's `scale_hires`, shown at 320x240); `nojit` = interpreter only (~8 fps);
   `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code without Zba/Zbb/Zbs on v3.x too (test aid); `nopie` = RTPS/RTPT in C, without PIE;
-  `nogpupie` = the GPU's C spans (`psx_gpu.c`).
+  `nogpupie` = the GPU's C spans; `nokernpie` = frames, SPU mixing, VRAM lines and MDEC in C (`psx_pie.c`).
 
 ## Controls
 
@@ -83,9 +82,9 @@ pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this fr
   three times: `c` = the C spans, plain RV32IMAFC; `v1` = + the polygon spans with `-march .._xesppie`;
   `v3` = the same with `-march .._zba_zbb_zbs_zcb_xespv`. Each copy is prelinked (`ld -r
   --force-group-allocation`: its C++ template instances become its own sections) and every symbol is made
-  local except its 12 `renderer_*` entry points, renamed `renderer_*_<copy>` (objcopy). `psx_gpu.c`
+  local except its 12 `renderer_*` entry points, renamed `renderer_*_<copy>` (objcopy). `psx_pie.c`
   forwards gpulib's `renderer_*` calls to the copy picked at start (`papp_chip_rev()`; `nogpupie` or an
-  unknown revision = `c`). The copies add ~520 KB to the image (0.95 -> 1.47 MB).
+  unknown revision = `c`). The copies add ~520 KB to the image (0.95 -> 1.47 MB; 1.48 MB with the kernels below).
   - The assembly's PIE instructions all exist in the v1.x encoding. Its Zb instructions do not: in the
     v1 copy `compat/zb_v1.inc` (put in front with `-include`) turns `sh1add`, `sh2add`, `min`, `max`,
     `minu`, `maxu` into RV32I (rd equal to a source handled, labels unique per expansion; 7056 operand
@@ -100,6 +99,14 @@ pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this fr
   - `GTE_PIE_USED()` (`psx_platform.c`): a PIE pass on the emulator's thread (`nogputhread`) clears the
     JIT's "rows in q4-q6" bit; on the GPU thread (core 1) its PIE registers are its own. Checked: correct
     3D with `nogputhread` on the v1 7".
+- **PIE kernels on the emulator's thread, the same way.** `build.py` builds a second set of copies
+  (`kern_c`, `kern_v1`, `kern_v3`): BGR555 -> RGB565 frames (`cspace_rgb565.c`; the core's own converter
+  is off, `HAVE_bgr555_to_rgb565`), SPU channel mixing (`spu_mix`, `PCSX_SPU_MIX` in `spu.c`), 48-byte VRAM
+  line writes (`PCSX_VRAM_COPY48`) and MDEC RGB24 output (`PCSX_MDEC_RGB24`). MDEC is in the v3 copy only:
+  it uses `esp.vsl.s32`, which has no v1.x form, so v1.x keeps the C conversion. `psx_pie.c` forwards to
+  the chip's copy (`nokernpie` = C). Each kernel checks itself against C before use (`cspace` at the
+  first frame, SPU and MDEC at start on the emulator's thread) and clears the JIT's PIE rows after it runs.
+  Their checks passed on the v1 7", the Tab5 and the v3 7".
 - **High-res screens.** With the libretro frontend the core converts each frame BGR555 -> RGB565 on the
   emulator's thread (pcsx-esp32's own frontend does it on the GPU thread). A 512x480 interlaced screen
   (Vagrant Story's title) then ran at 34 fps on the v3 7"; with `scale_hires` (one field drawn,
@@ -135,12 +142,13 @@ with the v3 GPU; 53.3 / 55.8 / 58.0 fps, 59 / 51 / 76 shown, GPU wait 941 / 898 
 76 -> 54 (v1 7"), blended 72 -> 55 (v3 7"), 85 -> 57 (v1 7"). On the v1 boards the emulator's thread, not
 the GPU, sets the pace: the v1 7" showed the same 36-42 frames per 5 s with either GPU.
 
+PIE kernels vs C (`nokernpie`), same steps on the v1 7": 56.6 / 56.1 / 58.4 fps, 42 / 44 / 38 shown with
+them; 56.2 / 55.4 / 58.2 fps, 48 / 41 / 39 shown without: no difference this scene shows. The kernels' own
+checks: SPU mixing 14.2 -> 3.3 cycles per sample (v1 7"), 14.1 -> 3.4 (v3 7"); MDEC 13326 -> 5801 cycles
+per macroblock (v3 7"). These are small parts of a frame.
+
 Where the time goes, and what would help (not done here):
 
-- **The other PIE kernels.** pcsx-esp32 also has PIE for the BGR -> RGB565 conversion (`cspace`), SPU
-  mixing, VRAM line copies and MDEC output; they run on the emulator's thread, the one that limits the
-  v1 boards. The same two-copy build applies (MDEC uses `esp.vsl.s32`, which v1.x lacks: C there).
-  Each would have to clear the JIT's PIE rows (`GTE_PIE_USED`) as the GPU spans do.
 - **v1.x CPU.** Without Zb* the generated code is longer.
 - Hot code runs from PSRAM (the app image); pcsx-esp32 keeps its GPU spans and the recompiler's
   dispatch in IRAM. PAPP_FAST could hold some of them.
