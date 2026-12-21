@@ -29,6 +29,7 @@
  "emu.nes":         {"category": "emulators", "description": "Nintendo NES games (.nes) from /sd/roms/nes"},
  "emu.ngp":       {"category": "emulators", "description": "Neo Geo Pocket and Pocket Color games (.ngp, .ngc) from /sd/roms/ngp"},
  "emu.pce":         {"category": "emulators", "description": "PC Engine / TurboGrafx-16 games (.pce) from /sd/roms/pce"},
+ "emu.psx":         {"category": "emulators", "description": "PlayStation discs (.cue/.bin, .pbp, .iso) from /sd/roms/psx (PCSX ReARMed, RISC-V JIT; optional BIOS)"},
  "emu.sms":         {"category": "emulators", "description": "Sega Master System games (.sms) from /sd/roms/sms"},
  "emu.snes":        {"category": "emulators", "description": "Super Nintendo games (.smc, .sfc) from /sd/roms/snes"},
  "emu.spectrum":    {"category": "emulators", "description": "ZX Spectrum snapshots (.z80, .sna) from /sd/roms/spectrum"},
