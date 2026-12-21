@@ -20,6 +20,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <limits.h>
 #include "esp_random.h"
 #include <strings.h>
 
@@ -672,7 +673,7 @@ static bool read_only(const char *mode)
 
 typedef struct {
     lx_usbdisk_iso_file_t file;
-    uint32_t position;
+    uint64_t position;
 } optical_file_t;
 
 static ssize_t optical_file_read(void *cookie, char *buffer, size_t length)
@@ -681,7 +682,7 @@ static ssize_t optical_file_read(void *cookie, char *buffer, size_t length)
     size_t read_bytes = 0;
     if (lx_usbdisk_iso_read_at(&file->file, file->position, buffer, length,
                                &read_bytes) != ESP_OK) return -1;
-    file->position += (uint32_t)read_bytes;
+    file->position += read_bytes;
     return (ssize_t)read_bytes;
 }
 
@@ -693,14 +694,16 @@ static int optical_file_seek(void *cookie, off_t *offset, int whence)
                          whence == SEEK_END ? file->file.size : -1;
     const int64_t target = base + *offset;
     if (base < 0 || target < 0 || (uint64_t)target > file->file.size) return -1;
-    file->position = (uint32_t)target;
+    file->position = (uint64_t)target;
     *offset = (off_t)target;
     return 0;
 }
 
 static int optical_file_close(void *cookie)
 {
-    free(cookie);
+    optical_file_t *file = cookie;
+    lx_usbdisk_iso_close(&file->file);
+    free(file);
     return 0;
 }
 
@@ -718,6 +721,7 @@ static FILE *optical_file_open(const char *path)
         .close = optical_file_close,
     });
     if (!f) {
+        lx_usbdisk_iso_close(&cookie->file);
         free(cookie);
         return NULL;
     }
@@ -807,7 +811,10 @@ static long fs_size(const char *path)
     long r = stat(path, &st) == 0 ? (long)st.st_size : -1;
     if (r < 0 && lx_usbdisk_is_path(path)) {
         lx_usbdisk_iso_file_t file;
-        if (lx_usbdisk_iso_open(path, &file) == ESP_OK) r = (long)file.size;
+        if (lx_usbdisk_iso_open(path, &file) == ESP_OK) {
+            r = file.size <= LONG_MAX ? (long)file.size : -1;
+            lx_usbdisk_iso_close(&file);
+        }
     }
     if (r < 0) {                                /* a zipped ROM under its virtual name */
         char zip[300];
@@ -864,7 +871,8 @@ static int fs_stat(const char *path, papp_stat_t *out)
         lx_usbdisk_iso_file_t file;
         if (lx_usbdisk_iso_open(path, &file) == ESP_OK) {
             memset(out, 0, sizeof(*out));
-            out->size = file.size;
+            out->size = file.size <= INT64_MAX ? (int64_t)file.size : INT64_MAX;
+            lx_usbdisk_iso_close(&file);
             r = 0;
         } else {
             lx_usbdisk_iso_entry_t probe;

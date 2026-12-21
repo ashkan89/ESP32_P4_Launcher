@@ -307,7 +307,7 @@ function-pointer-table speed and no symbol strings on the device. `SYS.abi_versi
 | `AUDI` | 1 | Audio | `output_rate`, stream `open` (rate, channels, format), `write` (blocks while the ring is full), `pause`, `set_gain`, `clear`, `stats` | push only; the launcher mixes + resamples (§7.4) |
 | `MICR` | 1 | Microphone capture | capability/rate hint, exclusive on-demand `open` (reports actual rate), mono S16 `read`, `close` | onboard PDM / codec mic or USB Audio Class 1; automatically closed at app exit; `docs/PAPP_MICROPHONE.md` |
 | `INPT` | 6 | Input | gamepad state (4 players, standard layout), key state + modifiers, event queue; v2 analog, v3 keyboard present, v4 joystick / motion / rumble, v5 wheel range + force feedback, v6 mouse | §7.5 |
-| `UI  ` | 5 | Launcher dialogs | **content browser** (`pick_file`: extensions, start dir, saves), message box; v2 menu; v3 volume; v4 **Wi-Fi picker** (the network chosen becomes the board's saved one; the app never sees the password); v5 `open_app` / `open_store` hand-off (§8.2) | drawn by the launcher (`lx_ui`) over the app |
+| `UI  ` | 6 | Launcher dialogs | **content browser** (`pick_file`: extensions, start dir, saves), message box; v2 menu; v3 volume; v4 **Wi-Fi picker** (the network chosen becomes the board's saved one; the app never sees the password); v5 `open_app` / `open_store` hand-off; v6 `open_app_return` (back to the caller, §8.2) | drawn by the launcher (`lx_ui`) over the app |
 | `PWR ` | 1 | Power | battery voltage, current, charge; pause charging (back on at teardown) | boards that measure it (Tab5) |
 | `NET ` | 1 | Network | Wi-Fi (up with the saved network, info, scan, join for the run, SoftAP, events), DNS, TCP/UDP sockets with poll, TLS client, HTTP/1.1 client | v1 (launcher 0.29); the first call keeps Wi-Fi on for the run; `docs/NET_BLE_PROPOSAL.md` |
 | `BLE ` | 2 | Bluetooth LE | scan, connect, GATT client (discover, read, write, subscribe), GATT server (one table, values kept by the launcher, notify/indicate), advertising, events | v1 (launcher 0.29), Guition boards and Tab5; the stack (Bluedroid since 0.35, NimBLE before) runs only while used; §7.10; `docs/NET_BLE_PROPOSAL.md` |
@@ -858,6 +858,11 @@ ABI:
    is reported in a message box on the home screen. `papp_ui_open_store(id)` exits the same way and the
    home screen opens the Store on that app's page. Errors (`PAPP_E_ARG`, `PAPP_E_NOT_FOUND`,
    `PAPP_E_LIMIT`) come back before anything happens, so the app keeps running.
+   UI v6 (PR #168) `papp_ui_open_app_return(target, arg, return_arg)` does the same and keeps the caller:
+   when the target exits by itself with code 0, or fails to load, the caller starts again with
+   `return_arg` as argv[1] (Files saves its panes in `/sd/config/files-session.bin` and comes back to
+   them after "Open with"). A crash, an error code, HOME -> Quit or a DevLink stop go home; in a chain of
+   hand-offs only the first caller is kept. On a launcher before v6 Files falls back to `open_app`.
 
 ### 8.3 Crashes
 

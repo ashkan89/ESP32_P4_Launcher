@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "usb/msc_host.h"
@@ -40,6 +41,7 @@ esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t device,
 esp_err_t scsi_cmd_sense(msc_host_device_handle_t device, scsi_sense_data_t *sense);
 
 esp_err_t scsi_cmd_unit_ready(msc_host_device_handle_t device);
+esp_err_t scsi_cmd_start_stop(msc_host_device_handle_t device, bool start);
 
 esp_err_t scsi_cmd_inquiry(msc_host_device_handle_t device);
 

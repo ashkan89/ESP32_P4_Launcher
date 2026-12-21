@@ -685,7 +685,7 @@ typedef struct {
  * next present. They return early (CANCEL) when the app is asked to exit. */
 
 #define PAPP_IF_UI        PAPP_FOURCC('U', 'I', ' ', ' ')
-#define PAPP_IF_UI_VER    5      /* v2: menu, v3: volume, v4: wifi, v5: open_app / open_store (hand-offs) */
+#define PAPP_IF_UI_VER    6      /* v2: menu, v3: volume, v4: wifi, v5: app/store hand-off, v6: return-to-caller hand-off */
 
 typedef struct {
     const char *title;           /* header, e.g. "NES"                               */
@@ -751,6 +751,11 @@ typedef struct {
      * PAPP_EXIT_OPEN_APP: the launcher's home screen opens the Store on that page.
      * PAPP_E_ARG (bad id), PAPP_E_LIMIT (something already queued). */
     int  (*open_store)(const char *app_id);
+    /* v6: open_app, then start this app again with return_arg as argv[1] when the other
+     * app exits by itself with code 0 (also when it fails to start). A crash, an error
+     * code, HOME -> Quit or a DevLink stop go home instead. Only the first caller of a
+     * chain is kept. The app saves any state it wants back before calling this. */
+    int  (*open_app_return)(const char *target, const char *arg, const char *return_arg);
 } papp_if_ui_t;
 
 #define PAPP_EXIT_OPEN_APP 0x4F50454E   /* 'OPEN': exit, then run what UI v5 open_app / open_store queued */

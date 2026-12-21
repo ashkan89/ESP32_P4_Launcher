@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,7 +92,11 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(msc_lock);
 
 #define DEFAULT_XFER_SIZE   (64) // Transfer size used for all transfers apart from SCSI read/write
 #define WAIT_FOR_READY_TIMEOUT_MS 5000
+#define OPTICAL_WAIT_FOR_READY_TIMEOUT_MS 120000
+#define OPTICAL_READY_POLL_INTERVAL_MS 1000
+#define OPTICAL_TRANSFER_TIMEOUT_MS 15000
 #define SCSI_COMMAND_SET    0x06
+#define SFF8020I_COMMAND_SET 0x02
 #define UFI_COMMAND_SET     0x04
 #define BULK_ONLY_TRANSFER  0x50
 #define CBI_TRANSFER        0x00
@@ -146,7 +151,8 @@ static const usb_intf_desc_t *find_msc_interface(const usb_config_desc_t *config
         }
 
         if ( ifc_desc->bInterfaceClass == USB_CLASS_MASS_STORAGE &&
-                (ifc_desc->bInterfaceSubClass == SCSI_COMMAND_SET ||
+                (ifc_desc->bInterfaceSubClass == SFF8020I_COMMAND_SET ||
+                 ifc_desc->bInterfaceSubClass == SCSI_COMMAND_SET ||
                  ifc_desc->bInterfaceSubClass == UFI_COMMAND_SET) &&
                 (ifc_desc->bInterfaceProtocol == BULK_ONLY_TRANSFER ||
                  (ifc_desc->bInterfaceSubClass == UFI_COMMAND_SET &&
@@ -326,8 +332,10 @@ static esp_err_t msc_deinit_device(msc_device_t *dev, bool install_failed)
 static esp_err_t msc_wait_for_ready_state(msc_device_t *dev, size_t timeout_ms)
 {
     esp_err_t err;
-    scsi_sense_data_t sense;
-    uint32_t trials = MAX(1, timeout_ms / 100);
+    scsi_sense_data_t sense, last = { 0 };
+    const bool optical = dev->config.subclass == SFF8020I_COMMAND_SET;
+    const uint32_t poll_interval_ms = optical ? OPTICAL_READY_POLL_INTERVAL_MS : 100;
+    uint32_t trials = MAX(1, timeout_ms / poll_interval_ms);
 
     do {
         err = scsi_cmd_unit_ready(dev);
@@ -336,13 +344,22 @@ static esp_err_t msc_wait_for_ready_state(msc_device_t *dev, size_t timeout_ms)
         } else {
             // Some MSC devices report 'NOT READY TO READY TRANSITION - MEDIA CHANGED', which isn't cleared until a REQUEST SENSE is performed.
             MSC_RETURN_ON_ERROR( scsi_cmd_sense(dev, &sense) );
+            if (optical) {
+                if (sense.key != last.key || sense.code != last.code || sense.code_q != last.code_q)
+                    ESP_LOGI(TAG, "optical drive not ready: key=0x%02x asc=0x%02x ascq=0x%02x",
+                             sense.key, sense.code, sense.code_q);
+                last = sense;
+                /* Launcher: MEDIUM NOT PRESENT won't change by waiting: no 2-minute stall
+                 * of the USB drive task for an empty drive. */
+                if (sense.key == MSC_NOT_READY && sense.code == 0x3A) return ESP_ERR_NOT_FOUND;
+            }
             if (sense.key != MSC_NOT_READY &&
                     sense.key != MSC_UNIT_ATTENTION &&
                     sense.key != MSC_NO_SENSE) {
                 return ESP_ERR_MSC_INTERNAL;
             }
         }
-        vTaskDelay( pdMS_TO_TICKS(100) );
+        vTaskDelay( pdMS_TO_TICKS(poll_interval_ms) );
     } while (trials-- && err);
 
     return err;
@@ -604,9 +621,42 @@ esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle
                            msc_device->handle,
                            msc_device->config.iface_num, 0) );
 
-    MSC_GOTO_ON_ERROR( scsi_cmd_inquiry(msc_device) );
-    MSC_GOTO_ON_ERROR( msc_wait_for_ready_state(msc_device, WAIT_FOR_READY_TIMEOUT_MS) );
-    MSC_GOTO_ON_ERROR( scsi_cmd_read_capacity(msc_device, &block_size, &block_count) );
+    ESP_LOGI(TAG, "MSC addr %u iface %u subclass 0x%02x protocol 0x%02x: INQUIRY",
+             device_address, msc_device->config.iface_num,
+             msc_device->config.subclass, msc_device->config.protocol);
+    ret = scsi_cmd_inquiry(msc_device);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "MSC addr %u INQUIRY failed: %s", device_address, esp_err_to_name(ret));
+        goto fail;
+    }
+    if (msc_device->config.subclass == SFF8020I_COMMAND_SET) {
+        ret = scsi_cmd_start_stop(msc_device, true);
+        if (ret != ESP_OK) {
+            scsi_sense_data_t start_sense = {0};
+            esp_err_t sense_err = scsi_cmd_sense(msc_device, &start_sense);
+            ESP_LOGW(TAG, "MSC addr %u START UNIT: %s; sense=%s key=0x%02x asc=0x%02x ascq=0x%02x",
+                     device_address, esp_err_to_name(ret), esp_err_to_name(sense_err),
+                     start_sense.key, start_sense.code, start_sense.code_q);
+        }
+    }
+    size_t ready_timeout_ms = msc_device->config.subclass == SFF8020I_COMMAND_SET ?
+                              OPTICAL_WAIT_FOR_READY_TIMEOUT_MS : WAIT_FOR_READY_TIMEOUT_MS;
+    ret = msc_wait_for_ready_state(msc_device, ready_timeout_ms);
+    if (ret != ESP_OK) {
+        if (ret == ESP_ERR_NOT_FOUND)
+            ESP_LOGW(TAG, "MSC addr %u: no disc in the optical drive (insert one, then plug the drive in again)",
+                     device_address);
+        else
+            ESP_LOGW(TAG, "MSC addr %u TEST UNIT READY failed: %s", device_address, esp_err_to_name(ret));
+        goto fail;
+    }
+    ret = scsi_cmd_read_capacity(msc_device, &block_size, &block_count);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "MSC addr %u READ CAPACITY failed: %s", device_address, esp_err_to_name(ret));
+        goto fail;
+    }
+    ESP_LOGI(TAG, "MSC addr %u media: %" PRIu32 " blocks x %" PRIu32 " bytes",
+             device_address, block_count, block_size);
 
     // Validate peer-controlled block size before FatFS sizes fs->win from a
     // truncated WORD while reads use the full uint32_t length (BBP 574).
@@ -757,7 +807,8 @@ esp_err_t msc_bulk_transfer(msc_device_t *device, uint8_t *data, size_t size, ms
     xfer->num_bytes = transfer_size;
     xfer->device_handle = device->handle;
     xfer->callback = transfer_callback;
-    xfer->timeout_ms = 5000;
+    xfer->timeout_ms = device->config.subclass == SFF8020I_COMMAND_SET ?
+                       OPTICAL_TRANSFER_TIMEOUT_MS : 5000;
     xfer->context = device;
 
     MSC_RETURN_ON_ERROR( usb_host_transfer_submit(xfer) );
@@ -840,6 +891,10 @@ esp_err_t msc_host_reset_recovery(msc_host_device_handle_t device)
     // Clear feature will fail if there is not STALL on the endpoint, so we don't check the errors here
     clear_feature(device, device->config.bulk_in_ep);
     clear_feature(device, device->config.bulk_out_ep);
-    MSC_RETURN_ON_ERROR( msc_wait_for_ready_state(device, WAIT_FOR_READY_TIMEOUT_MS) );
+    /* Launcher: optical drives skip the wait (the reset is part of a failing command there, and
+     * the wait would send more commands from inside it); other drives as upstream. */
+    if (device->config.subclass != SFF8020I_COMMAND_SET) {
+        MSC_RETURN_ON_ERROR( msc_wait_for_ready_state(device, WAIT_FOR_READY_TIMEOUT_MS) );
+    }
     return ESP_OK;
 }

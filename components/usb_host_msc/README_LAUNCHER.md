@@ -6,6 +6,13 @@ to it with `override_path`. Redo these changes when moving to a newer upstream v
 
 ## Changes
 
+- **CD-ROM command set (SFF-8020i, subclass 0x02)** accepted over bulk-only (0x50), alongside
+  SCSI (0x06) and UFI (0x04) (PR #169). The launcher uses the existing SCSI command path for optical
+  drives, with 12-byte commands; for those drives only (other drives keep upstream's behaviour):
+  START STOP UNIT (start) at install (`scsi_cmd_start_stop`), up to 120 s for the disc to spin up
+  (1 s polls, MEDIUM NOT PRESENT ends it at once: no disc = install fails, plug the drive in again),
+  15 s transfer timeout, a reset recovery after a failed transfer (`bot_execute_command`) without the
+  ready wait inside it, and `scsi_cmd_unit_ready` leaves REQUEST SENSE to the caller.
 - **UFI command set (subclass 0x04)** accepted next to SCSI (0x06), over bulk-only (0x50) or
   CBI (Control/Bulk/Interrupt, protocol 0x00) (`msc_host.c`, interface search). The interface
   descriptor's subclass and protocol are kept in `msc_config_t`.

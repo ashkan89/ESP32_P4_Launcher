@@ -75,6 +75,7 @@ static bool s_mouse_left_down;
 static bool s_line_numbers_dirty;
 static int s_mouse_x, s_mouse_y;
 static char s_path[PATH_CAP];
+static bool s_read_only;   /* the open file can't be written (a disc in a USB optical drive) */
 static char s_overwrite_path[PATH_CAP];
 static uint32_t s_keys[KEY_QUEUE_CAP];
 static int s_key_count;
@@ -235,6 +236,7 @@ static void set_path(const char *path)
 {
     if (!path) path = "Untitled";
     snprintf(s_path, sizeof(s_path), "%s", path);
+    s_read_only = false;                  /* load_text_file checks a file it opens */
     if (s_path_label) lv_label_set_text(s_path_label, s_path);
 }
 
@@ -615,12 +617,36 @@ static void cut_selection(void)
     set_status("Selection cut");
 }
 
-static bool valid_sd_path(const char *path)
+/* Length of the storage root a path starts with ("/sd", "/usb", "/usb0".."/usb3"), 0 if none. */
+static size_t storage_root_len(const char *path)
 {
-    if (!path || strncmp(path, "/sd/", 4) != 0 || strlen(path) >= PATH_CAP) return false;
+    static const char *const roots[] = { "/sd/", "/usb/", "/usb0/", "/usb1/", "/usb2/", "/usb3/" };
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(path, roots[i], n) == 0) return n - 1;
+    }
+    return 0;
+}
+
+/* A file on the SD card or a USB drive. USB sticks are written like the card; a disc in a
+ * USB optical drive only opens for reading (s_read_only). */
+static bool valid_source_path(const char *path)
+{
+    if (!path || strlen(path) >= PATH_CAP) return false;
+    if (!storage_root_len(path)) return false;
     if (strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//")) return false;
     size_t n = strlen(path);
     return n > 4 && strcmp(path + n - 3, "/..") != 0 && strcmp(path + n - 2, "/.") != 0;
+}
+
+/* A file on a USB drive that won't open for writing: a disc. The card is always writable. */
+static bool path_read_only(const char *path)
+{
+    if (strncmp(path, "/sd/", 4) == 0 || !s_fs || !s_fs->open || !s_fs->close) return false;
+    papp_file_t *file = s_fs->open(path, "r+b");     /* opens without changing the file */
+    if (!file) return true;
+    (void)s_fs->close(file);
+    return false;
 }
 
 static void mark_clean(void)
@@ -683,6 +709,8 @@ static bool load_text_file(const char *path)
     free(buffer);
     set_path(path);
     mark_clean();
+    s_read_only = path_read_only(path);
+    if (s_read_only) set_status("Read-only disc; use Save As to keep changes.");
     return true;
 }
 
@@ -691,10 +719,11 @@ static bool make_parent_dirs(const char *path)
     if (!s_fs || !s_fs->mkdir) return false;
     char parent[PATH_CAP];
     snprintf(parent, sizeof(parent), "%s", path);
+    const size_t root = storage_root_len(parent);    /* "/sd", "/usb1": never made */
     char *slash = strrchr(parent, '/');
-    if (!slash || slash <= parent + 3) return true;
+    if (!root || !slash || slash <= parent + root) return true;
     *slash = '\0';
-    for (char *p = parent + 4; *p; ++p) {
+    for (char *p = parent + root + 1; *p; ++p) {
         if (*p != '/') continue;
         *p = '\0';
         (void)s_fs->mkdir(parent);
@@ -706,8 +735,8 @@ static bool make_parent_dirs(const char *path)
 
 static bool write_text_file(const char *path)
 {
-    if (!valid_sd_path(path) || !s_fs || !s_fs->open || !s_fs->write || !s_fs->close) {
-        set_status("Use a valid path under /sd/.");
+    if (!valid_source_path(path) || !s_fs || !s_fs->open || !s_fs->write || !s_fs->close) {
+        set_status("Use a path under /sd/ or a USB drive (/usb/).");
         return false;
     }
     const char *text = lv_textarea_get_text(s_textarea);
@@ -732,7 +761,8 @@ static bool write_text_file(const char *path)
     }
     papp_file_t *file = s_fs->open(target, "wb");
     if (!file) {
-        set_status("Could not create the destination file.");
+        set_status(strncmp(path, "/sd/", 4) == 0 ? "Could not create the destination file." :
+                   "Could not write to that USB drive (missing or read-only).");
         return false;
     }
     size_t done = 0;
@@ -794,7 +824,7 @@ static void begin_save_as(void);
 /* Return: 1 saved, 0 opened the Save As view, -1 failed. */
 static int save_current(void)
 {
-    if (valid_sd_path(s_path)) return write_text_file(s_path) ? 1 : -1;
+    if (valid_source_path(s_path) && !s_read_only) return write_text_file(s_path) ? 1 : -1;
     begin_save_as();
     return 0;
 }
@@ -950,8 +980,9 @@ static void save_as_event(lv_event_t *event)
         return;
     }
     const char *path = lv_textarea_get_text(s_save_path);
-    if (!valid_sd_path(path)) {
-        papp_ui_message("Save As", "Enter a full file path under /sd/, for example /sd/documents/notes.txt.");
+    if (!valid_source_path(path)) {
+        papp_ui_message("Save As", "Enter a full file path under /sd/ or a USB drive, for example "
+                                   "/sd/documents/notes.txt or /usb/notes.txt.");
         return;
     }
     if (s_fs && s_fs->size && s_fs->size(path) >= 0) {
@@ -1114,7 +1145,7 @@ static void begin_save_as(void)
     lv_obj_set_style_bg_opa(s_save_root, LV_OPA_COVER, 0);
 
     lv_obj_t *title = lv_label_create(s_save_root);
-    lv_label_set_text(title, "Save text file to the SD card");
+    lv_label_set_text(title, "Save text file");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 10, 4);
 
@@ -1133,8 +1164,15 @@ static void begin_save_as(void)
     lv_obj_set_height(s_save_path, 52);
     lv_textarea_set_one_line(s_save_path, true);
     lv_textarea_set_placeholder_text(s_save_path, "/sd/documents/notes.txt");
-    lv_textarea_set_text(s_save_path,
-        valid_sd_path(s_path) ? s_path : "/sd/documents/untitled.txt");
+    char suggest[PATH_CAP];
+    if (valid_source_path(s_path) && !s_read_only) {
+        snprintf(suggest, sizeof(suggest), "%s", s_path);
+    } else if (valid_source_path(s_path)) {           /* from a disc: same name on the card */
+        snprintf(suggest, sizeof(suggest), "/sd/documents/%s", strrchr(s_path, '/') + 1);
+    } else {
+        snprintf(suggest, sizeof(suggest), "/sd/documents/untitled.txt");
+    }
+    lv_textarea_set_text(s_save_path, suggest);
     lv_group_add_obj(s_save_group, s_save_path);
 
     lv_obj_t *save = make_button(row, s_save_group, "Save", 110, save_as_event, 1, NULL);
@@ -1809,7 +1847,7 @@ static void process_pad(void)
 
 static int load_startup_argument(int argc, char **argv)
 {
-    if (argc < 2 || !argv || !argv[1] || !valid_sd_path(argv[1])) return 0;
+    if (argc < 2 || !argv || !argv[1] || !valid_source_path(argv[1])) return 0;
     return load_text_file(argv[1]) ? 1 : -1;
 }
 

@@ -46,6 +46,7 @@ static const char *TAG = "USB_MSC_SCSI";
 #define SCSI_CMD_WRITE12 0xAA
 #define SCSI_CMD_WRITE_AND_VERIFY 0x2E
 #define UFI_COMMAND_SET 0x04
+#define SFF8020I_COMMAND_SET 0x02
 #define MSC_PROTOCOL_CBI 0x00
 #define CBI_ADSC_REQUEST 0x00
 #define CBI_INTERRUPT_STATUS_SIZE 2
@@ -58,7 +59,6 @@ static const char *TAG = "USB_MSC_SCSI";
 #define INQUIRY_REV_SIZE    4
 
 #define CBW_CMD_SIZE(cmd) (sizeof(cmd) - sizeof(msc_cbw_t))
-
 #define CBW_BASE_INIT(dir, cbw_len, data_len)   \
     .base = {                                   \
         .signature = 0x43425355,                \
@@ -187,6 +187,16 @@ typedef struct __attribute__((packed))
     uint8_t flags;
     uint8_t reserved[10];
 } cbw_unit_ready_t;
+
+typedef struct __attribute__((packed))
+{
+    msc_cbw_t base;
+    uint8_t opcode;
+    uint8_t flags;
+    uint8_t reserved_0[2];
+    uint8_t start;
+    uint8_t reserved_1[7];
+} cbw_start_stop_t;
 
 typedef struct __attribute__((packed))
 {
@@ -384,16 +394,41 @@ esp_err_t bot_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, 
     msc_csw_t csw;
     msc_endpoint_t ep = (cbw->flags & CWB_FLAG_DIRECTION_IN) ? MSC_EP_IN : MSC_EP_OUT;
 
+    /* Launcher: an optical drive (SFF-8020i) that fails a transfer gets a reset recovery, so a
+     * slow or confused drive takes the next command. Other drives keep upstream's behaviour: a
+     * pulled stick must fail at once, not wait for a reset. */
+    const bool optical = device->config.subclass == SFF8020I_COMMAND_SET;
+    const uint8_t opcode = ((uint8_t *)(cbw + 1))[0];
+
     // 1. Command transport
-    MSC_RETURN_ON_ERROR( msc_bulk_transfer(device, (uint8_t *)cbw, CBW_SIZE, MSC_EP_OUT) );
+    esp_err_t err = msc_bulk_transfer(device, (uint8_t *)cbw, CBW_SIZE, MSC_EP_OUT);
+    if (err != ESP_OK) {
+        if (optical) {
+            ESP_LOGW(TAG, "optical opcode 0x%02x: command transfer failed: %s", opcode, esp_err_to_name(err));
+            msc_host_reset_recovery(device);
+        }
+        return err;
+    }
 
     // 2. Optional data transport
     if (data) {
-        MSC_RETURN_ON_ERROR( msc_bulk_transfer(device, (uint8_t *)data, size, ep) );
+        err = msc_bulk_transfer(device, (uint8_t *)data, size, ep);
+        if (err != ESP_OK) {
+            if (optical) {
+                ESP_LOGW(TAG, "optical opcode 0x%02x: data transfer of %u bytes failed: %s", opcode,
+                         (unsigned)size, esp_err_to_name(err));
+                msc_host_reset_recovery(device);
+            }
+            return err;
+        }
     }
 
     // 3. Status transport
-    esp_err_t err = msc_bulk_transfer(device, (uint8_t *)&csw, sizeof(msc_csw_t), MSC_EP_IN);
+    err = msc_bulk_transfer(device, (uint8_t *)&csw, sizeof(msc_csw_t), MSC_EP_IN);
+    if (optical && err != ESP_OK && err != ESP_ERR_MSC_STALL) {
+        ESP_LOGW(TAG, "optical opcode 0x%02x: status transfer failed: %s", opcode, esp_err_to_name(err));
+        msc_host_reset_recovery(device);
+    }
 
     // 3.1 Error recovery
     if (err == ESP_ERR_MSC_STALL) {
@@ -439,7 +474,9 @@ esp_err_t scsi_cmd_read10(msc_host_device_handle_t dev,
 
     msc_device_t *device = (msc_device_t *)dev;
     cbw_read10_t cbw = {
-        CBW_BASE_INIT(IN_DIR, device->config.subclass == UFI_COMMAND_SET ? 12 : 10, num_sectors * sector_size),
+        CBW_BASE_INIT(IN_DIR, (device->config.subclass == UFI_COMMAND_SET ||
+                               device->config.subclass == SFF8020I_COMMAND_SET) ? 12 : 10,
+                      num_sectors * sector_size),
         .opcode = SCSI_CMD_READ10,
         .flags = 0, // lun
         .address = __builtin_bswap32(sector_address),
@@ -467,7 +504,9 @@ esp_err_t scsi_cmd_write10(msc_host_device_handle_t dev,
 
     msc_device_t *device = (msc_device_t *)dev;
     cbw_write10_t cbw = {
-        CBW_BASE_INIT(OUT_DIR, device->config.subclass == UFI_COMMAND_SET ? 12 : 10, num_sectors * sector_size),
+        CBW_BASE_INIT(OUT_DIR, (device->config.subclass == UFI_COMMAND_SET ||
+                                device->config.subclass == SFF8020I_COMMAND_SET) ? 12 : 10,
+                      num_sectors * sector_size),
         .opcode = SCSI_CMD_WRITE10,
         .address = __builtin_bswap32(sector_address),
         .length = __builtin_bswap16(num_sectors),
@@ -514,7 +553,8 @@ esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t dev, uint32_t *block_s
     cbw_read_capacity_response_t response;
 
     cbw_read_capacity_t cbw = {
-        CBW_BASE_INIT(IN_DIR, CBW_CMD_SIZE(cbw_read_capacity_t), sizeof(response)),
+        CBW_BASE_INIT(IN_DIR, device->config.subclass == SFF8020I_COMMAND_SET ?
+                      12 : CBW_CMD_SIZE(cbw_read_capacity_t), sizeof(response)),
         .opcode = SCSI_CMD_READ_CAPACITY,
     };
 
@@ -549,12 +589,23 @@ esp_err_t scsi_cmd_unit_ready(msc_host_device_handle_t dev)
     };
 
     esp_err_t ret = bot_execute_command(device, &cbw.base, NULL, 0);
-
-    // In case of an error, get an error code
-    if (unlikely(ret != ESP_OK)) {
+    /* Launcher: on an optical drive the caller reads the sense itself (a REQUEST SENSE here
+     * would use up the not-ready / unit-attention answer the readiness loop waits on). */
+    if (unlikely(ret != ESP_OK) && device->config.subclass != SFF8020I_COMMAND_SET) {
         MSC_RETURN_ON_ERROR( scsi_cmd_sense(device, NULL));
     }
     return ret;
+}
+
+esp_err_t scsi_cmd_start_stop(msc_host_device_handle_t dev, bool start)
+{
+    msc_device_t *device = (msc_device_t *)dev;
+    cbw_start_stop_t cbw = {
+        CBW_BASE_INIT(OUT_DIR, 12, 0),
+        .opcode = SCSI_CMD_START_STOP_UNIT,
+        .start = start ? 0x01 : 0x00,
+    };
+    return bot_execute_command(device, &cbw.base, NULL, 0);
 }
 
 esp_err_t scsi_cmd_sense(msc_host_device_handle_t dev, scsi_sense_data_t *sense)
