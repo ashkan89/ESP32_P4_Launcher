@@ -99,6 +99,16 @@ static int ui_open_app(const char *target, const char *arg)
     return r;
 }
 
+static int ui_open_app_return(const char *target, const char *arg, const char *return_arg)
+{
+    USB0_ALIAS(target);
+    SVC_ENTER();
+    int r = lx_app_request_handoff_return(target, arg, return_arg);
+    SVC_LEAVE();
+    USB0_ALIAS_FREE(target);
+    return r;
+}
+
 static int ui_open_store(const char *app_id)
 {
     SVC_ENTER();
@@ -116,6 +126,7 @@ const papp_if_ui_t lx_if_ui = {
     .wifi      = ui_wifi,
     .open_app  = ui_open_app,
     .open_store = ui_open_store,
+    .open_app_return = ui_open_app_return,
 };
 
 /* ── In-game overlay ───────────────────────────────────────────────────── */

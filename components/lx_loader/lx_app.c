@@ -114,6 +114,8 @@ static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
 static EXT_RAM_BSS_ATTR char     s_handoff_arg[256];
+static char                      s_return_path[128];
+static char                      s_return_arg[256];
 static char                      s_store_request_id[32];
 static bool                      s_handoff_pending;
 static char                      s_handoff_error[192]; /* a hand-off target that failed to start, for home */
@@ -664,7 +666,10 @@ static void teardown(int code, bool forced)
     taskENTER_CRITICAL(&s_handoff_mux);
     __atomic_store_n(&s_handoff_pending, false, __ATOMIC_RELEASE);
     s_handoff_path[0] = s_handoff_arg[0] = 0;
-    if (forced || code != 0) s_store_request_id[0] = 0;
+    if (forced || code != 0) {
+        s_store_request_id[0] = 0;
+        s_return_path[0] = s_return_arg[0] = 0;
+    }
     taskEXIT_CRITICAL(&s_handoff_mux);
     int threads = 0;
     lx_svc_request_exit();          /* blocking service calls (audio write) give up */
@@ -748,13 +753,47 @@ static void manager_task(void *arg)
                         taskENTER_CRITICAL(&s_handoff_mux);
                         strlcpy(s_handoff_error, err, sizeof(s_handoff_error));
                         taskEXIT_CRITICAL(&s_handoff_mux);
+                        char return_path[sizeof(s_return_path)] = {0};
+                        char return_arg[sizeof(s_return_arg)] = {0};
+                        if (s_return_path[0]) {
+                            strlcpy(return_path, s_return_path, sizeof(return_path));
+                            strlcpy(return_arg, s_return_arg, sizeof(return_arg));
+                            s_return_path[0] = s_return_arg[0] = 0;
+                            const char *return_argv[] = { return_arg };
+                            s_relaunching = true;
+                            esp_err_t re = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
+                                                         return_arg[0] ? return_argv : NULL,
+                                                         err, sizeof(err));
+                            if (re != ESP_OK) ESP_LOGE(TAG, "return after failed hand-off: %s", err);
+                            s_relaunching = false;
+                        }
                     }
                     s_relaunching = false;
                 } else {
+                    if (s_store_request_id[0]) s_return_path[0] = s_return_arg[0] = 0;
                     teardown(s_store_request_id[0] ? 0 : m.code, false);
                 }
             } else {
+                char return_path[sizeof(s_return_path)] = {0};
+                char return_arg[sizeof(s_return_arg)] = {0};
+                bool return_to_caller = m.code == 0 && s_return_path[0] != 0;
+                if (return_to_caller) {
+                    strlcpy(return_path, s_return_path, sizeof(return_path));
+                    strlcpy(return_arg, s_return_arg, sizeof(return_arg));
+                    s_return_path[0] = s_return_arg[0] = 0;
+                }
                 teardown(m.code, false);
+                if (return_to_caller) {
+                    ESP_LOGI(TAG, "returning to %s", return_path);
+                    const char *argv[] = { return_arg };
+                    char err[128];
+                    s_relaunching = true;
+                    esp_err_t e = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
+                                                return_arg[0] ? argv : NULL,
+                                                err, sizeof(err));
+                    if (e != ESP_OK) ESP_LOGE(TAG, "return to caller failed: %s", err);
+                    s_relaunching = false;
+                }
             }
         } else if (m.type == MSG_STOP) {
             s_state = LX_APP_STOPPING;
@@ -768,7 +807,24 @@ static void manager_task(void *arg)
                     xQueueReceive(s_queue, &r, until - now) != pdTRUE) break;
                 if (r.type == MSG_EXITED && r.run == s_run) { exited = true; break; }
             }
+            char return_path[sizeof(s_return_path)] = {0};
+            char return_arg[sizeof(s_return_arg)] = {0};
+            bool return_to_caller = exited && r.code == 0 && s_return_path[0] != 0;
+            if (return_to_caller) {
+                strlcpy(return_path, s_return_path, sizeof(return_path));
+                strlcpy(return_arg, s_return_arg, sizeof(return_arg));
+                s_return_path[0] = s_return_arg[0] = 0;
+                s_relaunching = true;
+            }
             teardown(exited ? r.code : -1, !exited);
+            if (return_to_caller) {
+                const char *argv[] = { return_arg };
+                char err[128];
+                esp_err_t e = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
+                                            return_arg[0] ? argv : NULL, err, sizeof(err));
+                if (e != ESP_OK) ESP_LOGE(TAG, "return to caller after stop failed: %s", err);
+                s_relaunching = false;
+            }
         }
     }
 }
@@ -897,12 +953,14 @@ static bool valid_app_id(const char *id, size_t max)
     return true;
 }
 
-int lx_app_request_handoff(const char *target, const char *arg)
+static int request_handoff(const char *target, const char *arg, const char *return_arg)
 {
     if (s_state != LX_APP_RUNNING || !s_app) return PAPP_E_UNSUPPORTED;
     if (!target || !target[0]) return PAPP_E_ARG;
     const size_t arg_len = arg ? strnlen(arg, sizeof(s_handoff_arg)) : 0;
     if (arg_len >= sizeof(s_handoff_arg)) return PAPP_E_ARG;
+    const size_t return_len = return_arg ? strnlen(return_arg, sizeof(s_return_arg)) : 0;
+    if (return_len >= sizeof(s_return_arg)) return PAPP_E_ARG;
 
     char path[sizeof(s_handoff_path)];
     if (target[0] == '/') {                            /* a path: an app on the card or a USB drive */
@@ -925,10 +983,25 @@ int lx_app_request_handoff(const char *target, const char *arg)
     }
     strlcpy(s_handoff_path, path, sizeof(s_handoff_path));
     strlcpy(s_handoff_arg, arg ? arg : "", sizeof(s_handoff_arg));
+    /* Keep the outermost caller when an app chains a second hand-off. */
+    if (return_arg && !s_return_path[0]) {
+        strlcpy(s_return_path, s_app->path, sizeof(s_return_path));
+        strlcpy(s_return_arg, return_arg, sizeof(s_return_arg));
+    }
     __atomic_store_n(&s_handoff_pending, true, __ATOMIC_RELEASE);
     taskEXIT_CRITICAL(&s_handoff_mux);
     ESP_LOGI(TAG, "hand-off queued: %s%s%s", path, arg_len ? " " : "", arg_len ? arg : "");
     return PAPP_E_OK;
+}
+
+int lx_app_request_handoff(const char *target, const char *arg)
+{
+    return request_handoff(target, arg, NULL);
+}
+
+int lx_app_request_handoff_return(const char *target, const char *arg, const char *return_arg)
+{
+    return request_handoff(target, arg, return_arg ? return_arg : "");
 }
 
 int lx_app_request_store_open(const char *app_id)

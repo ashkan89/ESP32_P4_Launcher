@@ -262,6 +262,8 @@ int  papp_ui_wifi(void);
  * offers it), PAPP_E_ARG, PAPP_E_UNSUPPORTED (an older launcher).
  *   papp_ui_open_app("emu.nes", "/sd/roms/nes/game.nes"); */
 int  papp_ui_open_app(const char *target, const char *arg);
+/* Open another app, then relaunch this app with return_arg when it exits normally. */
+int  papp_ui_open_app_return(const char *target, const char *arg, const char *return_arg);
 /* Exit to the launcher's Store, on the page of app_id ("emu.gbc"), e.g. to
  * install a missing app. Does not return on success; PAPP_E_ARG,
  * PAPP_E_UNSUPPORTED (an older launcher). */
