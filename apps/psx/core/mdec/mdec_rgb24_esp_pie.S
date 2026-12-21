@@ -56,10 +56,19 @@
 .macro half col
 	esp.vld.128.ip	q0, a3, 16
 	esp.vld.128.ip	q1, a3, 16
+#ifdef PSX_PIE_V1
+	/* [P4 launcher] v1.x chips have no esp.vsl.s32: Y * 1024 as ten doublings, exact for
+	   |Y| <= 2^19 (mdec_rgb24() declines larger values) */
+	.rept 10
+	esp.vadd.s32	q0, q0, q0
+	esp.vadd.s32	q1, q1, q1
+	.endr
+#else
 	li	a0, 10
 	esp.movx.w.sar	a0
 	esp.vsl.s32	q0, q0		/* signed: vsl.32 is unsigned saturating */
 	esp.vsl.s32	q1, q1
+#endif
 	li	a0, 20
 	esp.movx.w.sar	a0
 	channel	0, ROW_R + \col

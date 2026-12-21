@@ -19,11 +19,12 @@
 
 bool psx_nojit;                                   /* psx_run.c: the interpreter only */
 unsigned psx_code_bytes;
+void *psx_code_ptr;                               /* psx_prof.c: the code cache's range */
 
 void *rv32rec_exec_alloc(size_t size)
 {
     void *code = psx_nojit ? NULL : papp_code_alloc(size);
-    if (code) psx_code_bytes = (unsigned)size;
+    if (code) psx_code_bytes = (unsigned)size, psx_code_ptr = code;
     papp_log("PSX: JIT code cache %u KB %s; PSRAM free %u KB\n", (unsigned)(size / 1024),
              code ? "allocated" : "not allocated", (unsigned)(papp_mem_free_size(PAPP_MEM_LARGE) / 1024));
     return code;

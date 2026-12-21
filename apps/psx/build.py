@@ -17,7 +17,7 @@ from emubuild import build_emu, papp_build  # noqa: E402
 CORE = os.path.join(HERE, "core")
 C = "core/"
 LPC = C + "libpcsxcore/"
-SRCS = ["../psx_run.c", "../psx_platform.c", "../psx_threads.c"] + [LPC + f for f in (
+SRCS = ["../psx_run.c", "../psx_platform.c", "../psx_threads.c", "../psx_prof.c"] + [LPC + f for f in (
     "cdriso.c", "cdrom.c", "cdrom-async.c", "cheat.c", "database.c", "decode_xa.c", "mdec.c", "misc.c",
     "plugins.c", "ppf.c", "psxbios.c", "psxcommon.c", "psxcounters.c", "psxdma.c", "psxhw.c",
     "psxinterpreter.c", "psxmem.c", "psxevents.c", "r3000a.c", "sio.c", "gpu.c", "pad.c", "gte.c",
@@ -72,9 +72,9 @@ PIE_DEFS = GPU_DEFS + ["PCSX_UNAI_FAST_POLYS", "PCSX_UNAI_PIE", "PCSX_UNAI_ROWS_
 ISA = "-march=rv32imafc_zicsr_zifencei"
 V1 = ISA + "_xesppie"
 V3 = ISA + "_zba_zbb_zbs_zcb_xespv"
-ZB_V1 = ["-include", os.path.join(HERE, "compat", "zb_v1.inc")]
+ZB_V1 = ["-include", os.path.join(HERE, "compat", "zb_v1.inc"), "-DPSX_PIE_V1"]
 # The PIE kernels on the emulator's thread, the same way: BGR555 -> RGB565 (frontend frames), SPU
-# channel mixing, 48-byte VRAM lines, MDEC RGB24 output (v3.x only: esp.vsl.s32 has no v1.x form)
+# channel mixing, 48-byte VRAM lines, MDEC RGB24 output (v1.x: its esp.vsl.s32 done with adds, PSX_PIE_V1)
 KERN = ["bgr555_to_rgb565", "spu_mix", "spu_mix_check", "vram_copy48_esp_pie"]
 KERN_MDEC = ["mdec_rgb24", "mdec_rgb24_check", "mdec_rgb24_counts"]
 KERN_PIE = ["cspace/cspace_rgb565.c", "cspace/cspace_rgb565_esp_pie.S", "spu/spu_mix.c",
@@ -85,7 +85,7 @@ COPIES = [  # name, tag, sources, defines, -march, asm-only flags, exported name
     ("gpu", "v1", GPU_PIE, PIE_DEFS, V1, ZB_V1, RENDERER),
     ("gpu", "v3", GPU_PIE, PIE_DEFS, V3, [], RENDERER),
     ("kern", "c", ["cspace/cspace_rgb565.c"], [], ISA, [], ["bgr555_to_rgb565"]),
-    ("kern", "v1", KERN_PIE, ["PCSX_CSPACE_ESP_PIE"], V1, ZB_V1, KERN),
+    ("kern", "v1", KERN_PIE + KERN_MDEC_SRC, ["PCSX_CSPACE_ESP_PIE"], V1, ZB_V1, KERN + KERN_MDEC),
     ("kern", "v3", KERN_PIE + KERN_MDEC_SRC, ["PCSX_CSPACE_ESP_PIE"], V3, [], KERN + KERN_MDEC),
 ]
 

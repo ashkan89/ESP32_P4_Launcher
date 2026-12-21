@@ -13,7 +13,7 @@
  *
  * The kernels on the emulator's thread come the same way (kern_c / _v1 / _v3): bgr555_to_rgb565
  * (frames, cspace_rgb565.c; _c = its C loop), spu_mix (dfsound channel mixing), vram_copy48_esp_pie
- * (48-byte VRAM lines) and mdec_rgb24 (MDEC RGB24 output, v3.x only: esp.vsl.s32 has no v1.x form).
+ * (48-byte VRAM lines) and mdec_rgb24 (MDEC RGB24 output; v1.x does its one esp.vsl.s32 with adds).
  * Each checks itself against C before it runs (cspace: first frame; spu_mix_check and
  * mdec_rgb24_check: psx_kern_check()); without a copy or a passed check the core's C code runs.
  */
@@ -90,8 +90,8 @@ typedef struct {
 } kern_t;
 
 static const kern_t k_c = { .bgr555_to_rgb565 = bgr555_to_rgb565_c };
-static const kern_t k_v1 = { bgr555_to_rgb565_v1, spu_mix_v1, spu_mix_check_v1, vram_copy48_esp_pie_v1 };
 #define KENTRY(ret, name, params, args, s) name##s,
+static const kern_t k_v1 = { KERN_FNS(KENTRY, _v1) };
 static const kern_t k_v3 = { KERN_FNS(KENTRY, _v3) };
 
 static const kern_t *k = &k_c;
@@ -128,7 +128,7 @@ const char *psx_kern_pick(int chip_rev, int no_pie)
     }
     k = chip_rev >= 300 ? &k_v3 : &k_v1;
     return chip_rev >= 300 ? "PIE, v3.x encoding (frames, SPU, VRAM lines, MDEC)"
-                           : "PIE, v1.x encoding (frames, SPU, VRAM lines; MDEC in C)";
+                           : "PIE, v1.x encoding (frames, SPU, VRAM lines, MDEC)";
 }
 
 /* The checks that run before use, on the emulator's thread (the one that mixes and decodes) */

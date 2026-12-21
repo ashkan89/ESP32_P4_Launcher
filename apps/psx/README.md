@@ -34,7 +34,8 @@ pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this fr
 - Switches (empty files in `/sd/odroid/data/psx`): `hires` = 512/640-wide and 480-line screens at
   full size (default: the core's `scale_hires`, shown at 320x240); `nojit` = interpreter only (~8 fps);
   `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code without Zba/Zbb/Zbs on v3.x too (test aid); `nopie` = RTPS/RTPT in C, without PIE;
-  `nogpupie` = the GPU's C spans; `nokernpie` = frames, SPU mixing, VRAM lines and MDEC in C (`psx_pie.c`).
+  `nogpupie` = the GPU's C spans; `nokernpie` = frames, SPU mixing, VRAM lines and MDEC in C (`psx_pie.c`);
+  `prof` = sampling profiler (see Performance).
 
 ## Controls
 
@@ -102,8 +103,9 @@ pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this fr
 - **PIE kernels on the emulator's thread, the same way.** `build.py` builds a second set of copies
   (`kern_c`, `kern_v1`, `kern_v3`): BGR555 -> RGB565 frames (`cspace_rgb565.c`; the core's own converter
   is off, `HAVE_bgr555_to_rgb565`), SPU channel mixing (`spu_mix`, `PCSX_SPU_MIX` in `spu.c`), 48-byte VRAM
-  line writes (`PCSX_VRAM_COPY48`) and MDEC RGB24 output (`PCSX_MDEC_RGB24`). MDEC is in the v3 copy only:
-  it uses `esp.vsl.s32`, which has no v1.x form, so v1.x keeps the C conversion. `psx_pie.c` forwards to
+  line writes (`PCSX_VRAM_COPY48`) and MDEC RGB24 output (`PCSX_MDEC_RGB24`). MDEC's one `esp.vsl.s32`
+  (Y * 1024) has no v1.x form: the v1 copy does it as ten `esp.vadd.s32` doublings (`PSX_PIE_V1`), exact
+  for the values `mdec_rgb24()` accepts. `psx_pie.c` forwards to
   the chip's copy (`nokernpie` = C). Each kernel checks itself against C before use (`cspace` at the
   first frame, SPU and MDEC at start on the emulator's thread) and clears the JIT's PIE rows after it runs.
   Their checks passed on the v1 7", the Tab5 and the v3 7".
@@ -145,7 +147,35 @@ the GPU, sets the pace: the v1 7" showed the same 36-42 frames per 5 s with eith
 PIE kernels vs C (`nokernpie`), same steps on the v1 7": 56.6 / 56.1 / 58.4 fps, 42 / 44 / 38 shown with
 them; 56.2 / 55.4 / 58.2 fps, 48 / 41 / 39 shown without: no difference this scene shows. The kernels' own
 checks: SPU mixing 14.2 -> 3.3 cycles per sample (v1 7"), 14.1 -> 3.4 (v3 7"); MDEC 13326 -> 5801 cycles
-per macroblock (v3 7"). These are small parts of a frame.
+per macroblock (v3 7"), 13042 -> 6142 (v1 7"). In Vagrant Story these are small parts of a frame.
+
+Other games, v1 7" vs v3 7" (5 s windows):
+
+| Scene | v1 7" (v1.0) | v3 7" (v3.2) |
+| --- | --- | --- |
+| Superman (PBP), intro movie: MDEC, 15 frames/s | 53-57 shown (22-26 with the C MDEC, before the v1 kernel) | 75 shown (all) |
+| Biohazard Gun Survivor (PBP), title, menus | 59.5 fps, ~122 shown, 120 skip asked | 60 fps, ~150 shown, 76 skip asked |
+| Biohazard Gun Survivor, story text scroll | 57-60 fps, ~250 shown, ~45 skip asked | 60 fps, 300 shown (all) |
+
+The `prof` switch runs a sampling profiler: a timer interrupt on each core at 2 kHz (IRQ service, handler
+in PAPP_FAST) records the interrupted PC; each 5 s window goes to `/sd/review/prof/wNN.txt` (numbered from 0
+each run: clear the folder first). `python apps/psx/prof_report.py build/apps/psx/psx.elf w05.txt ...
+[--launcher <the board's exact launcher ELF>]` names the functions; `[JIT code]` = the recompiler's output.
+A sample whose interrupt was held off lands where interrupts come back on (`vPortExitCriticalMultiCore`).
+
+What the profiles show on the v1 boards (core 0 = the emulator's thread):
+
+- **3D (Vagrant Story, Tab5):** generated code ~42 %, SPU mixing ~8.5 %, frame conversion 4 %, RTPT
+  2.8 %; core 1 (GPU) ~37 % idle. Moving SPU mixing to a thread on core 1 (tried) made the GPU wait longer
+  and showed no fps gain; a spin lock in place of the mutexes (tried) changed nothing. Without Zb*, the
+  generated code is what limits v1.x in 3D.
+- **Movies and 2D on the v1 7":** 15-19 % of core 0 in `vPortExitCriticalMultiCore`, interrupts held off
+  (on the v3 7" that time is idle). It comes with presenting: with frames not presented (test build) the
+  Superman movie showed all 75 frames per 5 s on the v1 7" and that lump was gone; presenting through a copy
+  in place of `present_ext` brought it back (14.7 %, 45-48 shown). The launcher's present task
+  (`lx_present`, not pinned to a core) writes back the cache of the panel buffer (`esp_cache_msync`,
+  which IDF runs with interrupts masked); that is the likely cause, in the launcher, not the app.
+- The Tab5's keyboard poll (`tab5_bsp_keyboard_read`, launcher task) takes ~3 % of core 0.
 
 Where the time goes, and what would help (not done here):
 

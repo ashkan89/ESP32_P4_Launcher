@@ -14,7 +14,7 @@
  *   JIT    executable PSRAM from the launcher (papp_code_alloc, MEM v2), else the interpreter;
  *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code without Zb* on v3.x too; SAVE_DIR/nopie = GTE transforms without PIE;
  *          SAVE_DIR/nogpupie = the GPU's C spans; SAVE_DIR/nokernpie = frame conversion, SPU mixing,
- *          VRAM lines and MDEC in C (psx_pie.c)
+ *          VRAM lines and MDEC in C (psx_pie.c); SAVE_DIR/prof = sampling profile to /sd/review/prof (psx_prof.c)
  *   BIOS   /sd/roms/psx/scph5501.bin (or scph1001, scph5500, scph5502, scph7001, scph101,
  *          psxonpsp660) when present, else the core's HLE BIOS
  *   cards  memory card 1 = SAVE_DIR/<disc>.srm (written when it changes, and on exit);
@@ -48,6 +48,9 @@ extern int rv32rec_zb, rv32rec_pie, rv32rec_pie_v1;     /* rv32rec_gen.c: Zba/Zb
 const char *psx_gpu_pick(int chip_rev, int no_pie);     /* psx_pie.c: the GPU build for this chip */
 const char *psx_kern_pick(int chip_rev, int no_pie);    /* psx_pie.c: the PIE kernels for this chip */
 void psx_kern_check(void);
+void psx_prof_start(void *jit, uint32_t jit_size);      /* psx_prof.c: SAVE_DIR/prof */
+void psx_prof_mark(void);
+extern void *psx_code_ptr;
 
 /* ── libretro callbacks ────────────────────────────────────────────────── */
 
@@ -380,6 +383,7 @@ void psx_run(const char *disc)
         papp_log("PSX: no save state to resume\n");
 
     odroid_audio_init((int)av.timing.sample_rate);
+    if (file_exists(SAVE_DIR "/prof")) psx_prof_start(psx_code_ptr, psx_code_bytes);
     int64_t stat_t = papp_time_us(), srm_t = stat_t;
     int stat_frames = 0;
     uint32_t last_wait = psx_gpu_wait_us;
@@ -428,6 +432,7 @@ void psx_run(const char *disc)
                      (unsigned)(s_audio_frames / secs), (unsigned)((wait - last_wait) / 1000),
                      (unsigned)(used / 1024), (unsigned)(size / 1024), (unsigned)flushes);
             last_wait = wait;
+            psx_prof_mark();
             s_video_us = s_audio_us = s_run_us = 0;
             s_audio_frames = 0;
             stat_t = now;
