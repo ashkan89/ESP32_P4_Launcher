@@ -615,12 +615,21 @@ static void cut_selection(void)
     set_status("Selection cut");
 }
 
-static bool valid_sd_path(const char *path)
+static bool valid_source_path(const char *path)
 {
-    if (!path || strncmp(path, "/sd/", 4) != 0 || strlen(path) >= PATH_CAP) return false;
+    if (!path || strlen(path) >= PATH_CAP) return false;
+    bool in_storage = strncmp(path, "/sd/", 4) == 0 || strncmp(path, "/usb/", 5) == 0 ||
+                      strncmp(path, "/usb1/", 6) == 0 || strncmp(path, "/usb2/", 6) == 0 ||
+                      strncmp(path, "/usb3/", 6) == 0;
+    if (!in_storage) return false;
     if (strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//")) return false;
     size_t n = strlen(path);
     return n > 4 && strcmp(path + n - 3, "/..") != 0 && strcmp(path + n - 2, "/.") != 0;
+}
+
+static bool valid_sd_path(const char *path)
+{
+    return path && strncmp(path, "/sd/", 4) == 0 && valid_source_path(path);
 }
 
 static void mark_clean(void)
@@ -683,6 +692,7 @@ static bool load_text_file(const char *path)
     free(buffer);
     set_path(path);
     mark_clean();
+    if (!valid_sd_path(path)) set_status("Read-only source; use Save As to keep changes.");
     return true;
 }
 
@@ -1809,7 +1819,7 @@ static void process_pad(void)
 
 static int load_startup_argument(int argc, char **argv)
 {
-    if (argc < 2 || !argv || !argv[1] || !valid_sd_path(argv[1])) return 0;
+    if (argc < 2 || !argv || !argv[1] || !valid_source_path(argv[1])) return 0;
     return load_text_file(argv[1]) ? 1 : -1;
 }
 
