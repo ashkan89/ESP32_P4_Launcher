@@ -34,7 +34,7 @@ application (`main/`, `components/p4_*`), which this frontend replaces.
   and on exit), save state = `<disc file>.sav` (in-game menu; the browser's Resume loads it).
 - Switches (empty files in `/sd/odroid/data/psx`): `hires` = 512/640-wide and 480-line screens at
   full size (default: the core's `scale_hires`, shown at 320x240); `nojit` = interpreter only (~8 fps);
-  `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code as on v1.x chips (test aid on v3.x).
+  `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code without Zba/Zbb/Zbs on v3.x too (test aid); `nopie` = RTPS/RTPT in C, without PIE.
 
 ## Controls
 
@@ -66,11 +66,16 @@ application (`main/`, `components/p4_*`), which this frontend replaces.
   (chip rev >= 3.0, `papp_chip_rev()`) and plain RV32 sequences otherwise (MIN/MAX: a branch over a
   4-byte move; CLZ: a 5-step binary search with scratch registers free at each site, or a shift loop).
   C code is built for plain RV32IMAFC, so one `.papp` runs on both.
-- **PIE in generated code.** The RTPS and RTPT routines (GTE perspective transforms) use PIE in the
-  v3.x (`xespv`) encoding. On a v1.x chip they fault (`mcause` 31) as soon as a game's 3D starts.
-  `rv32rec_pie` (set with `rv32rec_zb`) leaves both routines out, so those ops go to the C handler;
-  MVMVA, DPCS, DCPL and GPF have no PIE and stay. DPCS / DCPL were built only when RTPS was; they now
-  key on MVMVA, which is built in the same block.
+- **PIE in generated code.** The RTPS and RTPT routines (GTE perspective transforms) use PIE. PIE's
+  instructions are the same on every P4, the encodings are not: v1.x takes `xesppie`, v3.x `xespv`, and
+  each faults on the other generation (`mcause` 31: the Tab5 crashed as soon as a game's 3D started).
+  As e3d does with its SIMD set, one `.papp` carries both: the `PIE_*` macros in `rv32rec_gen.c` give
+  each instruction's v3.x and v1.x word (the v1.x ones taken from the assembler with `-march .._xesppie`,
+  all registers and offsets checked against it), and `rv32rec_pie_v1` (chip rev < 3.0) picks one when the
+  routines are generated. v1.x's `esp.srs.s.xacc` has no rounding field; it floors like the v3.x form used
+  here (12 cases measured on both chips). `rv32rec_pie = 0` (`nopie`, or a launcher too old to tell the
+  chip revision) leaves both routines out: those ops go to the C handler; MVMVA, DPCS, DCPL and GPF have no
+  PIE. DPCS / DCPL were built only when RTPS was; they now key on MVMVA, built in the same block.
 - **High-res screens.** With the libretro frontend the core converts each frame BGR555 -> RGB565 on the
   emulator's thread (pcsx-esp32's own frontend does it on the GPU thread). A 512x480 interlaced screen
   (Vagrant Story's title) then ran at 34 fps on the v3 7"; with `scale_hires` (one field drawn,
@@ -89,11 +94,15 @@ sound queue drops under 30 ms).
 | Board (chip) | Generated code | Title screen (2D, 320x240 + 512x480 interlaced) | Intro / first room (3D) | Sound |
 | --- | --- | --- | --- | --- |
 | Guition 7" v3 (v3.2, COM6) | Zb + PIE | 60 fps, every frame shown | 52-59 fps, ~10 shown/s; GPU thread busy (main waits ~1 s per 5 s) | 44.1 kHz, 472 underruns in a 2.5 min run incl. loading |
-| Guition 7" (v1.0, COM10) | plain RV32IMC | 56 fps, frames shown, skip asked on all | 45-56 fps, ~6 shown/s; emulator thread busy (GPU wait 0) | runs ~7-25 % slow in 3D: audible gaps (2583 underruns in 2.5 min) |
-| M5Stack Tab5 (v1.x) | plain RV32IMC | 60 fps | 54-60 fps (build before the `scale_hires` default) | 1139 underruns in a 2 min run incl. loading |
+| Guition 7" (v1.0, COM10) | RV32IMC + v1.x PIE | 56 fps, frames shown, skip asked on all | 54-60 fps, ~8 shown/s (45-56 in an earlier build); emulator thread busy | runs ~7-25 % slow in 3D: audible gaps (2583 underruns in 2.5 min) |
+| M5Stack Tab5 (v1.x) | RV32IMC + v1.x PIE | 60 fps | 54-60 fps | 1139 underruns in a 2 min run incl. loading |
 
 The intro movie (MDEC, 320x240): 60 fps on the v3 7" and the Tab5, 57-58 fps on the v1 7".
 Without the JIT (interpreter) it runs at ~8 fps.
+
+PIE in RTPS/RTPT on v1.x, same steps on the v1 7" (three 5 s windows once the 3D room runs): 54.8 / 54.4 /
+58.3 fps with it, 57.1 / 51.7 / 57.0 with `nopie`: no difference this scene shows; the GTE transforms are
+not what limits it. The v1.x 3D figures in the table are from the v1.x PIE build.
 
 Where the time goes, and what would help (not done here):
 
@@ -102,7 +111,8 @@ Where the time goes, and what would help (not done here):
   VRAM copies in PIE. Here the GPU is the stock UNAI C code built for RV32IMAFC. Bringing those back for
   v3.x only (per-file `-march`, picked at run time, as `tools/perf_bench`'s e3d does) is the main gain
   left on v3 boards.
-- **v1.x CPU.** Without Zb* and PIE the generated code is longer and RTPS/RTPT run in C.
+- **v1.x CPU.** Without Zb* the generated code is longer. The GPU kernels above could be built for v1.x
+  too (`xesppie`), but upstream's row code also uses Zba/Zbb, which v1.x lacks.
 - Hot code runs from PSRAM (the app image); pcsx-esp32 keeps its GPU spans and the recompiler's
   dispatch in IRAM. PAPP_FAST could hold some of them.
 - Upstream's own frontend converts frames on the GPU thread (`pl_vout_async`); with `hires` on, that

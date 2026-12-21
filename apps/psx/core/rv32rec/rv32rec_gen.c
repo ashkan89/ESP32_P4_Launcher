@@ -665,10 +665,13 @@ static int shamt(int i)
    emit plain RV32 instead. Branchy forms are written with emit32 so their offsets hold. */
 int rv32rec_zb = 1;
 
-/* [P4 launcher] The RTPS / RTPT routines use PIE in the v3.x encoding (xespv), which faults on
-   v1.x chips (mcause 31 on the Tab5 once a game's 3D starts). rv32rec_pie = 0 leaves both
-   out: those GTE ops go to the C handler; MVMVA, DPCS, DCPL and GPF (no PIE) stay. */
+/* [P4 launcher] The RTPS / RTPT routines use PIE. Its instructions are the same on every
+   ESP32-P4, the encodings are not: v1.x chips take PIE (xesppie), v3.x chips xespv, and each
+   faults on the other generation (mcause 31). rv32rec_pie_v1 = 1 emits the v1.x encodings
+   (PIE_* below); rv32rec_pie = 0 leaves both routines out: those GTE ops go to the C handler,
+   MVMVA, DPCS, DCPL and GPF (no PIE) stay. */
 int rv32rec_pie = 1;
+int rv32rec_pie_v1;
 
 static void e_sh2add(struct gen *g, int rd, int a, int b)
 {
@@ -8907,14 +8910,21 @@ enum {
    Registers in x8-x15, x24-x31. */
 #define PIE_RS(r)	(((r) >> 4 & 1) << 18 | ((r) & 7) << 15)
 #define PIE_RD(r)	(((r) >> 4 & 1) << 10 | ((r) & 7) << 7)
-#define PIE_ZERO_XACC	0x0000001bu
-#define PIE_VMULAS_XACC(qx, qy)	((u32)(qx) << 29 | (u32)(qy) << 26 | 0x02a3a01bu)
-/* sat 1, rm 0 (FLOOR) */
-#define PIE_SRS_XACC(rd, rs)	(0x9890201bu | PIE_RD(rd) | PIE_RS(rs))
-#define PIE_ZERO_Q(q)	(0x0000101bu | (u32)(q) << 7)
-#define PIE_MOVI16_Q(q, rs, sel)	(0x00d0201bu | (u32)(q) << 26 | PIE_RS(rs) | (u32)(sel) << 7)
-#define PIE_VLD_L64_IP(q, rs, imm)	(0x0360001fu | ((u32)((imm) / 8) >> 4 & 15) << 26 \
-	| ((u32)((imm) / 8) >> 3 & 1) << 23 | ((u32)((imm) / 8) & 7) << 7 | (u32)(q) << 10 | PIE_RS(rs))
+/* [P4 launcher] each as v3.x (xespv) : v1.x (xesppie) by rv32rec_pie_v1; the v1.x words are
+   the assembler's (-march ..._xesppie). v1.x's esp.srs.s.xacc has no rounding field and
+   floors, as the v3.x form here does (measured on both chips). */
+#define PIE_V(v3, v1)	(rv32rec_pie_v1 ? (u32)(v1) : (u32)(v3))
+#define PIE_ZERO_XACC	PIE_V(0x0000001bu, 0x0000005bu)
+#define PIE_VMULAS_XACC(qx, qy)	((u32)(qx) << 29 | (u32)(qy) << 26 | PIE_V(0x02a3a01bu, 0x02c3005fu))
+/* v3.x: sat 1, rm 0 (FLOOR) */
+#define PIE_SRS_XACC(rd, rs)	(PIE_V(0x9890201bu, 0x94f0005fu) | PIE_RD(rd) | PIE_RS(rs))
+#define PIE_ZERO_Q(q)	(PIE_V(0x0000101bu, 0x0040005bu) | (u32)(q) << 7)
+#define PIE_MOVI16_Q(q, rs, sel)	(PIE_V(0x00d0201bu, 0x80e0005fu) | (u32)(q) << 26 | PIE_RS(rs) | (u32)(sel) << 7)
+#define PIE_IMM8(imm)	((u32)((imm) / 8) & 0xff)
+#define PIE_VLD_L64_IP(q, rs, imm)	((rv32rec_pie_v1 \
+	? 0x0400203bu | (PIE_IMM8(imm) & 1) << 9 | (PIE_IMM8(imm) >> 1 & 15) << 20 | (PIE_IMM8(imm) >> 5 & 7) << 27 \
+	: 0x0360001fu | (PIE_IMM8(imm) >> 4 & 15) << 26 | (PIE_IMM8(imm) >> 3 & 1) << 23 | (PIE_IMM8(imm) & 7) << 7) \
+	| (u32)(q) << 10 | PIE_RS(rs))
 
 /* q4-q6 = rotation matrix rows from CP2C 0-4 (x10 scratch) */
 static void pie_rows(struct gen *g)

@@ -12,7 +12,7 @@
  *          L/R = L1/R1, Select/Start; Select + L / Select + R = L2 / R2.
  *          The left screen edge = menu, the right edge = volume (X / Y are game buttons)
  *   JIT    executable PSRAM from the launcher (papp_code_alloc, MEM v2), else the interpreter;
- *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code as on v1.x chips (no Zb*, no PIE)
+ *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code without Zb* on v3.x too; SAVE_DIR/nopie = GTE transforms without PIE
  *   BIOS   /sd/roms/psx/scph5501.bin (or scph1001, scph5500, scph5502, scph7001, scph101,
  *          psxonpsp660) when present, else the core's HLE BIOS
  *   cards  memory card 1 = SAVE_DIR/<disc>.srm (written when it changes, and on exit);
@@ -42,7 +42,7 @@ void rv32rec_code_usage(uint32_t *used, uint32_t *size, uint32_t *flushes, uint3
 extern bool psx_nojit, psx_gpu_thread_off;
 extern unsigned psx_code_bytes;
 extern uint32_t psx_gpu_wait_us;
-extern int rv32rec_zb, rv32rec_pie;                     /* rv32rec_gen.c: Zba/Zbb/Zbs, PIE in generated code */
+extern int rv32rec_zb, rv32rec_pie, rv32rec_pie_v1;     /* rv32rec_gen.c: Zba/Zbb/Zbs, PIE and its encoding in generated code */
 
 /* ── libretro callbacks ────────────────────────────────────────────────── */
 
@@ -335,9 +335,13 @@ void psx_run(const char *disc)
     papp_log("PSX: chip rev %d, PSRAM free %u KB%s%s\n", rev, (unsigned)(papp_mem_free_size(PAPP_MEM_LARGE) >> 10),
              psx_nojit ? ", JIT off (nojit)" : "", psx_gpu_thread_off ? ", GPU thread off (nogputhread)" : "");
     s_drc = !psx_nojit;
-    /* v1.x chips fault on Zba / Zbb / Zbs and on the v3.x PIE encoding; SAVE_DIR/v1jit = the same on v3.x */
-    rv32rec_zb = rv32rec_pie = rev >= 300 && !file_exists(SAVE_DIR "/v1jit");
-    papp_log("PSX: generated code %s\n", rv32rec_zb ? "with Zba/Zbb/Zbs and PIE (v3.x)" : "in plain RV32IMC (v1.x)");
+    /* v1.x chips fault on Zba / Zbb / Zbs, and each generation on the other's PIE encoding:
+       SAVE_DIR/v1jit = no Zb on v3.x too; nopie = GTE transforms in C, without PIE */
+    rv32rec_zb = rev >= 300 && !file_exists(SAVE_DIR "/v1jit");
+    rv32rec_pie = rev >= 0 && !file_exists(SAVE_DIR "/nopie");
+    rv32rec_pie_v1 = rev < 300;
+    papp_log("PSX: generated code %s, %s\n", rv32rec_zb ? "with Zba/Zbb/Zbs" : "in plain RV32IMC",
+             !rv32rec_pie ? "no PIE" : rv32rec_pie_v1 ? "PIE in the v1.x encoding" : "PIE in the v3.x encoding");
     odroid_input_xy_menu_disable = true;                /* X / Y are Triangle / Square */
 
     retro_set_environment(environment);
