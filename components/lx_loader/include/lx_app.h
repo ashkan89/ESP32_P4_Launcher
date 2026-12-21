@@ -66,6 +66,7 @@ esp_err_t lx_app_stop(uint32_t grace_ms);
  * resolved and checked now. The app then exits with PAPP_EXIT_OPEN_APP and the app manager
  * starts the target after teardown. PAPP_E_OK or a PAPP_E_* code. */
 int lx_app_request_handoff(const char *target, const char *arg);
+int lx_app_request_handoff_return(const char *target, const char *arg, const char *return_arg);
 /* UI v5 open_store: queue the Store page of app_id for after the app exits. PAPP_E_* code. */
 int lx_app_request_store_open(const char *app_id);
 /* Home screen, while no app runs: the queued Store page (true + id), or a hand-off whose

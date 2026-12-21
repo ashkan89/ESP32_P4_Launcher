@@ -1,7 +1,7 @@
 /*
  * Files — browse the whole SD card (and a USB drive): open a file with the app that
  * plays it, file details, text preview, delete. Delete always asks first, and
- * defaults to Cancel. "Open with" needs launcher 0.40.1+ (UI v5 open_app).
+ * defaults to Cancel. Return-to-Files hand-offs require launcher UI v6.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,7 @@ typedef struct {
 } opener_t;
 
 static const opener_t OPENERS[] = {
+    { "tool.muedit",   "muEdit",           NULL,       ",.txt,.text,.md,.markdown,.inf,.nfo,.diz,.readme,.log,.xml,.json,.yaml,.yml,.ini,.cfg,.conf,.csv,.tsv,.html,.htm,.css,.js,.m3u,.pls,.cue,.srt,.sub,.bat,.sh,.c,.h,.cpp,.hpp,.lua,.py,.toml,.properties,", false },
     { "emu.nes",      "NES",              "nes",      ",.nes,",                     true },
     { "emu.gb",       "Game Boy",         "gb",       ",.gb,",                      true },
     { "emu.gbc",      "Game Boy Color",   "gbc",      ",.gbc,",                     true },
@@ -46,6 +47,12 @@ static const opener_t OPENERS[] = {
 #define MAX_OPEN 3
 
 #define PREVIEW 480
+#define ASSOC_FILE "/sd/config/files-associations.cfg"
+#define SESSION_FILE "/sd/config/files-session.bin"
+#define SESSION_ARG "files:return-v1"
+#define ASSOC_MAX 32
+#define EXT_BYTES 16
+#define APP_PATH_BYTES 128
 #define FILES_W 480
 #define FILES_H 270
 #define ROW_H 18
@@ -73,6 +80,31 @@ static void open_with(const opener_t *o, const char *path);
 static void show_info(const char *path);
 static void show_preview(const char *path);
 static bool ask_delete(const char *path);
+static const char *default_app_for(const char *path);
+static bool set_default_app(const char *path);
+static bool open_app_id(const char *app_id, const char *path);
+static bool open_with_custom(const char *path);
+
+typedef struct {
+    char ext[EXT_BYTES];
+    char app_path[APP_PATH_BYTES];
+} association_t;
+
+typedef struct {
+    uint32_t magic;
+    char root[2][8];
+    char path[2][256];
+    int32_t selected[2];
+    int32_t top[2];
+    int32_t active_pane;
+    uint32_t drive_focus;
+} files_session_t;
+
+#define FILES_SESSION_MAGIC 0x46534D31u /* FSM1 */
+
+static association_t s_associations[ASSOC_MAX];
+static size_t s_association_count;
+static bool s_associations_loaded;
 
 #define C_BG       PAPP_RGB565(13, 19, 31)
 #define C_HEAD     PAPP_RGB565(24, 45, 74)
@@ -137,7 +169,7 @@ static bool path_is_dir(const char *path)
 }
 
 /* The launcher mounts up to four USB drives at /usb, /usb1, /usb2 and /usb3 (0.46+; older
- * launchers only /usb). A disc (ISO 9660) is listed through opendir, without a mount. */
+ * launchers only /usb). ISO9660 and UDF optical discs are listed through opendir, without a mount. */
 static const char *const USB_ROOTS[] = { "/usb", "/usb1", "/usb2", "/usb3" };
 #define USB_ROOT_N (int)(sizeof(USB_ROOTS) / sizeof(USB_ROOTS[0]))
 
@@ -393,6 +425,168 @@ static void copy_selected(void)
     }
 }
 
+static const char *path_extension(const char *path)
+{
+    const char *name = base_name(path);
+    const char *dot = strrchr(name, '.');
+    return dot && dot != name && dot[1] ? dot : "";
+}
+
+static bool valid_app_path(const char *path)
+{
+    return path && strlen(path) < APP_PATH_BYTES &&
+           strncmp(path, "/sd/apps/", 9) == 0 && strcasecmp(path + strlen(path) - 5, ".papp") == 0;
+}
+
+static void load_associations(void)
+{
+    if (s_associations_loaded) return;
+    s_associations_loaded = true;
+    papp_file_t *f = papp_fs()->open(ASSOC_FILE, "rb");
+    if (!f) return;
+    char line[EXT_BYTES + APP_PATH_BYTES + 3];
+    size_t used = 0;
+    while (used + 1 < sizeof(line) && papp_fs()->read(f, &line[used], 1) == 1) {
+        if (line[used] != '\n') { used++; continue; }
+        line[used] = 0;
+        char *eq = strchr(line, '=');
+        if (eq) {
+            *eq++ = 0;
+            if (line[0] == '.' && strlen(line) < EXT_BYTES && valid_app_path(eq) &&
+                s_association_count < ASSOC_MAX) {
+                strlcpy(s_associations[s_association_count].ext, line, EXT_BYTES);
+                strlcpy(s_associations[s_association_count].app_path, eq, APP_PATH_BYTES);
+                s_association_count++;
+            }
+        }
+        used = 0;
+    }
+    papp_fs()->close(f);
+}
+
+static const char *default_app_for(const char *path)
+{
+    const char *ext = path_extension(path);
+    if (!*ext) return NULL;
+    load_associations();
+    for (size_t i = 0; i < s_association_count; i++)
+        if (!strcasecmp(ext, s_associations[i].ext)) return s_associations[i].app_path;
+    return NULL;
+}
+
+static bool save_association(const char *ext, const char *app_id)
+{
+    if (!ext || ext[0] != '.' || strlen(ext) >= EXT_BYTES || !valid_app_path(app_id)) return false;
+    load_associations();
+    size_t i;
+    for (i = 0; i < s_association_count; i++)
+        if (!strcasecmp(ext, s_associations[i].ext)) break;
+    if (i == s_association_count) {
+        if (i == ASSOC_MAX) return false;
+        s_association_count++;
+    }
+    strlcpy(s_associations[i].ext, ext, EXT_BYTES);
+    strlcpy(s_associations[i].app_path, app_id, APP_PATH_BYTES);
+    (void)papp_fs()->mkdir("/sd/config");
+    papp_file_t *f = papp_fs()->open(ASSOC_FILE, "wb");
+    if (!f) return false;
+    bool ok = true;
+    for (size_t n = 0; n < s_association_count; n++) {
+        char line[EXT_BYTES + APP_PATH_BYTES + 3];
+        int len = snprintf(line, sizeof(line), "%s=%s\n", s_associations[n].ext,
+                           s_associations[n].app_path);
+        if (len <= 0 || (size_t)len >= sizeof(line) ||
+            papp_fs()->write(f, line, (size_t)len) != (size_t)len) {
+            ok = false;
+            break;
+        }
+    }
+    papp_fs()->close(f);
+    return ok;
+}
+
+static bool open_app_id(const char *app_path, const char *path)
+{
+    if (!valid_app_path(app_path)) {
+        papp_ui_message("Open with", "Choose an installed .papp from the SD card.");
+        return false;
+    }
+    papp_log("files: open %s with %s\n", path, app_path);
+    files_session_t session = { .magic = FILES_SESSION_MAGIC,
+                                .active_pane = s_active_pane,
+                                .drive_focus = s_drive_focus };
+    for (int i = 0; i < 2; i++) {
+        strlcpy(session.root[i], s_panes[i].root, sizeof(session.root[i]));
+        strlcpy(session.path[i], s_panes[i].path, sizeof(session.path[i]));
+        session.selected[i] = s_panes[i].selected;
+        session.top[i] = s_panes[i].top;
+    }
+    (void)papp_fs()->mkdir("/sd/config");
+    papp_file_t *state = papp_fs()->open(SESSION_FILE, "wb");
+    bool saved = state && papp_fs()->write(state, &session, sizeof(session)) == sizeof(session);
+    if (state) papp_fs()->close(state);
+    if (!saved) {
+        papp_ui_message("Files", "Could not save the current folder before opening the app.");
+        return false;
+    }
+    int err = papp_ui_open_app_return(app_path, path, SESSION_ARG);
+    if (err != PAPP_E_OK) (void)papp_fs()->remove(SESSION_FILE);
+    if (err == PAPP_E_NOT_FOUND) {
+        papp_ui_message("Open with", "That PAPP is no longer installed.");
+    } else if (err == PAPP_E_UNSUPPORTED) {
+        papp_ui_message("Open with", "This needs a newer launcher (0.40.1 or later).");
+    } else if (err < 0) {
+        papp_ui_message("Open with", "Could not open this file.");
+    }
+    return err == PAPP_E_OK;
+}
+
+static bool open_with_custom(const char *path)
+{
+    const opener_t *open[MAX_OPEN];
+    int n_open = find_openers(path, open);
+    static const char *const other = "Choose PAPP from SD...";
+    static const char *const cancel = "Cancel";
+    static char labels[MAX_OPEN][48];
+    const char *items[MAX_OPEN + 2];
+    for (int i = 0; i < n_open; i++) {
+        snprintf(labels[i], sizeof(labels[i]), "Open with %s", open[i]->name);
+        items[i] = labels[i];
+    }
+    items[n_open] = other;
+    items[n_open + 1] = cancel;
+    int choice = papp_ui_menu("Open with...", items, n_open + 2, 0);
+    if (choice >= 0 && choice < n_open) {
+        open_with(open[choice], path);
+        return false;
+    }
+    if (choice != n_open) return false;
+    papp_pick_cfg_t cfg = { .title = "Choose PAPP", .root = "/sd/apps", .extensions = ".papp",
+                            .flags = PAPP_PICK_FILES_F };
+    papp_pick_result_t result;
+    return papp_ui_pick_file(&cfg, &result) != PAPP_PICK_CANCEL &&
+           open_app_id(result.path, path);
+}
+
+static bool set_default_app(const char *path)
+{
+    const char *ext = path_extension(path);
+    if (!*ext) {
+        papp_ui_message("Default app", "This file has no extension to associate.");
+        return false;
+    }
+    papp_pick_cfg_t cfg = { .title = "Choose default PAPP", .root = "/sd/apps", .extensions = ".papp",
+                            .flags = PAPP_PICK_FILES_F };
+    papp_pick_result_t result;
+    if (papp_ui_pick_file(&cfg, &result) == PAPP_PICK_CANCEL) return false;
+    if (!valid_app_path(result.path) || !save_association(ext, result.path)) {
+        papp_ui_message("Default app", "Could not save that file type mapping.");
+        return false;
+    }
+    papp_ui_message("Default app", "Saved the default app for this extension.");
+    return true;
+}
+
 static void selected_action(void)
 {
     pane_t *pane = &s_panes[s_active_pane];
@@ -407,23 +601,25 @@ static void selected_action(void)
     }
     const opener_t *open[MAX_OPEN];
     int n_open = find_openers(path, open);
-    static const char *const actions[] = { "Details", "Preview text", "Delete", "Back" };
-    static char labels[MAX_OPEN][48];
-    const char *items[MAX_OPEN + 4];
-    for (int i = 0; i < n_open; i++) {
-        snprintf(labels[i], sizeof(labels[i]), "Open with %s", open[i]->name);
-        items[i] = labels[i];
-    }
-    for (int i = 0; i < 4; i++) items[n_open + i] = actions[i];
-    int pick = papp_ui_menu(base_name(path), items, n_open + 4, 0);
-    if (pick >= 0 && pick < n_open) open_with(open[pick], path);
-    else switch (pick - n_open) {
-        case 0: show_info(path); break;
-        case 1: show_preview(path); break;
-        case 2:
+    const char *default_app = default_app_for(path);
+    const char *open_label = default_app ? "Open with saved default" : "Open default";
+    const char *items[] = { open_label, "Open with...", "Set default app...",
+                            "Details", "Preview text", "Delete", "Back" };
+    int pick = papp_ui_menu(base_name(path), items, 7, 0);
+    switch (pick) {
+    case 0:
+        if (default_app) (void)open_app_id(default_app, path);
+        else if (n_open) open_with(open[0], path);
+        else (void)open_with_custom(path);
+        break;
+    case 1: (void)open_with_custom(path); break;
+    case 2: (void)set_default_app(path); break;
+    case 3: show_info(path); break;
+    case 4: show_preview(path); break;
+    case 5:
             if (ask_delete(path)) pane_reload(pane);
             break;
-        default: break;
+    default: break;
     }
 }
 
@@ -504,7 +700,25 @@ static void open_with(const opener_t *o, const char *path)
         if (at + len < sizeof(arg)) snprintf(arg + at, sizeof(arg) - at, "%.*s", (int)len, first);
     }
     papp_log("files: open %s with %s\n", arg, o->id);
-    int err = papp_ui_open_app(o->id, arg);      /* does not return when it works */
+    files_session_t session = { .magic = FILES_SESSION_MAGIC,
+                                .active_pane = s_active_pane,
+                                .drive_focus = s_drive_focus };
+    for (int i = 0; i < 2; i++) {
+        strlcpy(session.root[i], s_panes[i].root, sizeof(session.root[i]));
+        strlcpy(session.path[i], s_panes[i].path, sizeof(session.path[i]));
+        session.selected[i] = s_panes[i].selected;
+        session.top[i] = s_panes[i].top;
+    }
+    (void)papp_fs()->mkdir("/sd/config");
+    papp_file_t *state = papp_fs()->open(SESSION_FILE, "wb");
+    bool saved = state && papp_fs()->write(state, &session, sizeof(session)) == sizeof(session);
+    if (state) papp_fs()->close(state);
+    if (!saved) {
+        papp_ui_message("Files", "Could not save the current folder before opening the app.");
+        return;
+    }
+    int err = papp_ui_open_app_return(o->id, arg, SESSION_ARG);
+    if (err != PAPP_E_OK) (void)papp_fs()->remove(SESSION_FILE);
     if (err == PAPP_E_NOT_FOUND) {
         static const char *const items[] = { "Cancel", "Get it in the Store" };
         char title[64];
@@ -582,14 +796,51 @@ int main(int argc, char **argv)
         strlcpy(s_panes[i].root, "/sd", sizeof(s_panes[i].root));
         strlcpy(s_panes[i].path, "/sd", sizeof(s_panes[i].path));
     }
+    bool resume = argc > 1 && argv && argv[1] && !strcmp(argv[1], SESSION_ARG);
+    files_session_t session = {0};
+    if (resume) {
+        papp_file_t *state = papp_fs()->open(SESSION_FILE, "rb");
+        bool restored = state && papp_fs()->read(state, &session, sizeof(session)) == sizeof(session) &&
+                        session.magic == FILES_SESSION_MAGIC;
+        if (state) papp_fs()->close(state);
+        (void)papp_fs()->remove(SESSION_FILE);
+        if (!restored) resume = false;
+    }
     for (int i = 0; i < USB_ROOT_N; i++) {          /* the right pane starts on the first USB drive */
         if (!usb_root_available(USB_ROOTS[i])) continue;
         strlcpy(s_panes[1].root, USB_ROOTS[i], sizeof(s_panes[1].root));
         strlcpy(s_panes[1].path, USB_ROOTS[i], sizeof(s_panes[1].path));
         break;
     }
-    pane_reload(&s_panes[0]);
-    pane_reload(&s_panes[1]);
+    if (resume) {
+        for (int i = 0; i < 2; i++) {
+            if (session.root[i][0] && strlen(session.root[i]) < sizeof(s_panes[i].root))
+                strlcpy(s_panes[i].root, session.root[i], sizeof(s_panes[i].root));
+            if (session.path[i][0] && strlen(session.path[i]) < sizeof(s_panes[i].path))
+                strlcpy(s_panes[i].path, session.path[i], sizeof(s_panes[i].path));
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!pane_reload(&s_panes[i])) {
+            strlcpy(s_panes[i].root, "/sd", sizeof(s_panes[i].root));
+            strlcpy(s_panes[i].path, "/sd", sizeof(s_panes[i].path));
+            pane_reload(&s_panes[i]);
+        }
+        if (resume) {
+            s_panes[i].selected = session.selected[i];
+            if (s_panes[i].selected < 0) s_panes[i].selected = 0;
+            if (s_panes[i].selected >= s_panes[i].count) s_panes[i].selected = s_panes[i].count - 1;
+            if (s_panes[i].selected < 0) s_panes[i].selected = 0;
+            s_panes[i].top = session.top[i];
+            if (s_panes[i].top < 0) s_panes[i].top = 0;
+            if (s_panes[i].top > s_panes[i].selected) s_panes[i].top = s_panes[i].selected;
+        }
+    }
+    if (resume) {
+        s_active_pane = session.active_pane == 1 ? 1 : 0;
+        s_drive_focus = session.drive_focus != 0;
+        strlcpy(s_status, "Returned from app", sizeof(s_status));
+    }
     papp_input_flush();
     uint32_t previous_buttons = 0;
     uint32_t previous_keys = 0;
