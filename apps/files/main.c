@@ -102,6 +102,37 @@ typedef struct {
 
 #define FILES_SESSION_MAGIC 0x46534D31u /* FSM1 */
 
+/* Open path with the app target and come back here (same folders and selection) when it
+ * exits: the panes go to SESSION_FILE, the launcher (UI v6) restarts Files with SESSION_ARG.
+ * An older launcher can't return: the app is opened the UI v5 way and home follows it.
+ * Returns PAPP_E_OK only if the hand-off is queued (Files is exiting). */
+static int hand_off(const char *target, const char *arg)
+{
+    files_session_t session = { .magic = FILES_SESSION_MAGIC,
+                                .active_pane = s_active_pane,
+                                .drive_focus = s_drive_focus };
+    for (int i = 0; i < 2; i++) {
+        strlcpy(session.root[i], s_panes[i].root, sizeof(session.root[i]));
+        strlcpy(session.path[i], s_panes[i].path, sizeof(session.path[i]));
+        session.selected[i] = s_panes[i].selected;
+        session.top[i] = s_panes[i].top;
+    }
+    (void)papp_fs()->mkdir("/sd/config");
+    papp_file_t *state = papp_fs()->open(SESSION_FILE, "wb");
+    bool saved = state && papp_fs()->write(state, &session, sizeof(session)) == sizeof(session);
+    if (state && papp_fs()->close(state) != 0) saved = false;
+    if (saved) {
+        int err = papp_ui_open_app_return(target, arg, SESSION_ARG);
+        if (err == PAPP_E_OK) return err;
+        (void)papp_fs()->remove(SESSION_FILE);
+        if (err != PAPP_E_UNSUPPORTED) return err;
+    } else {
+        (void)papp_fs()->remove(SESSION_FILE);
+        papp_log("files: could not save the panes, opening without return\n");
+    }
+    return papp_ui_open_app(target, arg);       /* no return to Files */
+}
+
 static association_t s_associations[ASSOC_MAX];
 static size_t s_association_count;
 static bool s_associations_loaded;
@@ -512,25 +543,7 @@ static bool open_app_id(const char *app_path, const char *path)
         return false;
     }
     papp_log("files: open %s with %s\n", path, app_path);
-    files_session_t session = { .magic = FILES_SESSION_MAGIC,
-                                .active_pane = s_active_pane,
-                                .drive_focus = s_drive_focus };
-    for (int i = 0; i < 2; i++) {
-        strlcpy(session.root[i], s_panes[i].root, sizeof(session.root[i]));
-        strlcpy(session.path[i], s_panes[i].path, sizeof(session.path[i]));
-        session.selected[i] = s_panes[i].selected;
-        session.top[i] = s_panes[i].top;
-    }
-    (void)papp_fs()->mkdir("/sd/config");
-    papp_file_t *state = papp_fs()->open(SESSION_FILE, "wb");
-    bool saved = state && papp_fs()->write(state, &session, sizeof(session)) == sizeof(session);
-    if (state) papp_fs()->close(state);
-    if (!saved) {
-        papp_ui_message("Files", "Could not save the current folder before opening the app.");
-        return false;
-    }
-    int err = papp_ui_open_app_return(app_path, path, SESSION_ARG);
-    if (err != PAPP_E_OK) (void)papp_fs()->remove(SESSION_FILE);
+    int err = hand_off(app_path, path);
     if (err == PAPP_E_NOT_FOUND) {
         papp_ui_message("Open with", "That PAPP is no longer installed.");
     } else if (err == PAPP_E_UNSUPPORTED) {
@@ -700,25 +713,7 @@ static void open_with(const opener_t *o, const char *path)
         if (at + len < sizeof(arg)) snprintf(arg + at, sizeof(arg) - at, "%.*s", (int)len, first);
     }
     papp_log("files: open %s with %s\n", arg, o->id);
-    files_session_t session = { .magic = FILES_SESSION_MAGIC,
-                                .active_pane = s_active_pane,
-                                .drive_focus = s_drive_focus };
-    for (int i = 0; i < 2; i++) {
-        strlcpy(session.root[i], s_panes[i].root, sizeof(session.root[i]));
-        strlcpy(session.path[i], s_panes[i].path, sizeof(session.path[i]));
-        session.selected[i] = s_panes[i].selected;
-        session.top[i] = s_panes[i].top;
-    }
-    (void)papp_fs()->mkdir("/sd/config");
-    papp_file_t *state = papp_fs()->open(SESSION_FILE, "wb");
-    bool saved = state && papp_fs()->write(state, &session, sizeof(session)) == sizeof(session);
-    if (state) papp_fs()->close(state);
-    if (!saved) {
-        papp_ui_message("Files", "Could not save the current folder before opening the app.");
-        return;
-    }
-    int err = papp_ui_open_app_return(o->id, arg, SESSION_ARG);
-    if (err != PAPP_E_OK) (void)papp_fs()->remove(SESSION_FILE);
+    int err = hand_off(o->id, arg);
     if (err == PAPP_E_NOT_FOUND) {
         static const char *const items[] = { "Cancel", "Get it in the Store" };
         char title[64];

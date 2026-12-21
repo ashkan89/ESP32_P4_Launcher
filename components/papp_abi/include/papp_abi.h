@@ -751,9 +751,10 @@ typedef struct {
      * PAPP_EXIT_OPEN_APP: the launcher's home screen opens the Store on that page.
      * PAPP_E_ARG (bad id), PAPP_E_LIMIT (something already queued). */
     int  (*open_store)(const char *app_id);
-    /* v6: open another app and return here when it exits normally. return_arg becomes
-     * argv[1] when this app is relaunched. The caller is responsible for persisting
-     * any UI state it needs across the hand-off. */
+    /* v6: open_app, then start this app again with return_arg as argv[1] when the other
+     * app exits by itself with code 0 (also when it fails to start). A crash, an error
+     * code, HOME -> Quit or a DevLink stop go home instead. Only the first caller of a
+     * chain is kept. The app saves any state it wants back before calling this. */
     int  (*open_app_return)(const char *target, const char *arg, const char *return_arg);
 } papp_if_ui_t;
 

@@ -114,8 +114,9 @@ static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
 static EXT_RAM_BSS_ATTR char     s_handoff_arg[256];
-static char                      s_return_path[128];
-static char                      s_return_arg[256];
+/* UI v6 open_app_return: the app to restart, and its argument, when the hand-off target exits */
+static EXT_RAM_BSS_ATTR char     s_return_path[128];
+static EXT_RAM_BSS_ATTR char     s_return_arg[256];
 static char                      s_store_request_id[32];
 static bool                      s_handoff_pending;
 static char                      s_handoff_error[192]; /* a hand-off target that failed to start, for home */
@@ -718,6 +719,35 @@ static void relaunch(const char *path)
         ESP_LOGE(TAG, "relaunch failed: %s", err);
 }
 
+static void clear_return(void)
+{
+    taskENTER_CRITICAL(&s_handoff_mux);
+    s_return_path[0] = s_return_arg[0] = 0;
+    taskEXIT_CRITICAL(&s_handoff_mux);
+}
+
+/* After teardown: start the app a UI v6 hand-off returns to, if one is queued. Clears it.
+ * true if it runs. Sets s_relaunching; the caller clears it after. */
+static bool return_to_caller(void)
+{
+    char path[sizeof(s_return_path)];
+    char arg[sizeof(s_return_arg)];
+    taskENTER_CRITICAL(&s_handoff_mux);
+    strlcpy(path, s_return_path, sizeof(path));
+    strlcpy(arg, s_return_arg, sizeof(arg));
+    s_return_path[0] = s_return_arg[0] = 0;
+    taskEXIT_CRITICAL(&s_handoff_mux);
+    if (!path[0]) return false;
+    ESP_LOGI(TAG, "returning to %s", path);
+    s_relaunching = true;
+    const char *argv[] = { arg };
+    char err[128];
+    if (lx_app_launch(path, arg[0] ? 1 : 0, arg[0] ? argv : NULL, err, sizeof(err)) == ESP_OK)
+        return true;
+    ESP_LOGE(TAG, "return to %s failed: %s", path, err);
+    return false;
+}
+
 static void manager_task(void *arg)
 {
     msg_t m;
@@ -750,48 +780,26 @@ static void manager_task(void *arg)
                                                 err, sizeof(err));
                     if (e != ESP_OK) {
                         ESP_LOGE(TAG, "app hand-off to %s failed: %s", path, err);
-                        taskENTER_CRITICAL(&s_handoff_mux);
-                        strlcpy(s_handoff_error, err, sizeof(s_handoff_error));
-                        taskEXIT_CRITICAL(&s_handoff_mux);
-                        char return_path[sizeof(s_return_path)] = {0};
-                        char return_arg[sizeof(s_return_arg)] = {0};
-                        if (s_return_path[0]) {
-                            strlcpy(return_path, s_return_path, sizeof(return_path));
-                            strlcpy(return_arg, s_return_arg, sizeof(return_arg));
-                            s_return_path[0] = s_return_arg[0] = 0;
-                            const char *return_argv[] = { return_arg };
-                            s_relaunching = true;
-                            esp_err_t re = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
-                                                         return_arg[0] ? return_argv : NULL,
-                                                         err, sizeof(err));
-                            if (re != ESP_OK) ESP_LOGE(TAG, "return after failed hand-off: %s", err);
-                            s_relaunching = false;
+                        /* The caller comes back instead; home shows the error only without one. */
+                        if (!return_to_caller()) {
+                            taskENTER_CRITICAL(&s_handoff_mux);
+                            strlcpy(s_handoff_error, err, sizeof(s_handoff_error));
+                            taskEXIT_CRITICAL(&s_handoff_mux);
                         }
                     }
                     s_relaunching = false;
                 } else {
-                    if (s_store_request_id[0]) s_return_path[0] = s_return_arg[0] = 0;
+                    clear_return();                 /* the Store page (or home) comes next */
                     teardown(s_store_request_id[0] ? 0 : m.code, false);
                 }
             } else {
-                char return_path[sizeof(s_return_path)] = {0};
-                char return_arg[sizeof(s_return_arg)] = {0};
-                bool return_to_caller = m.code == 0 && s_return_path[0] != 0;
-                if (return_to_caller) {
-                    strlcpy(return_path, s_return_path, sizeof(return_path));
-                    strlcpy(return_arg, s_return_arg, sizeof(return_arg));
-                    s_return_path[0] = s_return_arg[0] = 0;
-                }
+                /* A clean exit of a hand-off target restarts its caller (UI v6); a crash or
+                 * an error code goes home (teardown drops the return). */
+                const bool back = m.code == 0 && s_return_path[0];
+                if (back) s_relaunching = true;     /* no home screen in between */
                 teardown(m.code, false);
-                if (return_to_caller) {
-                    ESP_LOGI(TAG, "returning to %s", return_path);
-                    const char *argv[] = { return_arg };
-                    char err[128];
-                    s_relaunching = true;
-                    esp_err_t e = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
-                                                return_arg[0] ? argv : NULL,
-                                                err, sizeof(err));
-                    if (e != ESP_OK) ESP_LOGE(TAG, "return to caller failed: %s", err);
+                if (back) {
+                    (void)return_to_caller();
                     s_relaunching = false;
                 }
             }
@@ -807,24 +815,9 @@ static void manager_task(void *arg)
                     xQueueReceive(s_queue, &r, until - now) != pdTRUE) break;
                 if (r.type == MSG_EXITED && r.run == s_run) { exited = true; break; }
             }
-            char return_path[sizeof(s_return_path)] = {0};
-            char return_arg[sizeof(s_return_arg)] = {0};
-            bool return_to_caller = exited && r.code == 0 && s_return_path[0] != 0;
-            if (return_to_caller) {
-                strlcpy(return_path, s_return_path, sizeof(return_path));
-                strlcpy(return_arg, s_return_arg, sizeof(return_arg));
-                s_return_path[0] = s_return_arg[0] = 0;
-                s_relaunching = true;
-            }
+            /* A stop (HOME quit, DevLink stop/run, shutdown) ends the chain: no return. */
+            clear_return();
             teardown(exited ? r.code : -1, !exited);
-            if (return_to_caller) {
-                const char *argv[] = { return_arg };
-                char err[128];
-                esp_err_t e = lx_app_launch(return_path, return_arg[0] ? 1 : 0,
-                                            return_arg[0] ? argv : NULL, err, sizeof(err));
-                if (e != ESP_OK) ESP_LOGE(TAG, "return to caller after stop failed: %s", err);
-                s_relaunching = false;
-            }
         }
     }
 }
