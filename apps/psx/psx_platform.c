@@ -74,3 +74,15 @@ void psx_map_init(void)
     psxMapHook = map;
     psxUnmapHook = unmap;
 }
+
+/* unai_poly.c's GTE_PIE_USED(): a PIE GPU kernel ran. The JIT keeps the GTE rotation rows in
+   PIE q4-q6 while RV32REC_GTE_Q is set in rv32rec_gte_known; PIE registers belong to each
+   thread, so only a kernel on the emulator's thread (main thread, core 0: GPU thread off)
+   changes them. */
+void psx_gpu_pie_used(void)
+{
+    int core;
+    __asm__ volatile("csrr %0, mhartid" : "=r"(core));
+    if (core == 0 && !papp_thread_self())
+        *(uint32_t *)psx_gte_known_ptr &= ~RV32REC_GTE_Q;
+}

@@ -12,16 +12,16 @@ with its RV32 dynamic recompiler, as a launcher app (`emu.psx`).
 | --- | --- | --- |
 | `core/core/` | notaz/pcsx_rearmed `8b6c163` as kept in pcsx-esp32 (`components/pcsx/core`, with midworld's port changes) | GPL-2.0-or-later (`core/core/COPYING`); `gte_divider.c` BSD-3-Clause |
 | `core/rv32rec/` | pcsx-esp32 `dd84609` `components/pcsx/rv32rec` (RV32 recompiler) | GPL-3.0-or-later (`core/COPYING`) |
-| `core/unai/`, `core/spu/` | pcsx-esp32 `dd84609` (fast sprite and fill paths, SPU glue) | GPL-3.0-or-later |
+| `core/unai/`, `core/pie/`, `core/spu/` | pcsx-esp32 `dd84609` (fast sprite, fill and polygon paths with their PIE / RV32 assembly, SPU glue) | GPL-3.0-or-later |
 | `core/core/deps/libretro-common/include` | 4 headers (libretro.h and its helpers) | MIT |
 | `core/core/deps/libchdr/deps/miniz-3.1.2` | miniz (PBP decompression) | MIT |
-| `psx_run.c`, `psx_platform.c`, `psx_threads.c`, `compat/` | this port | GPL-3.0-or-later |
+| `psx_run.c`, `psx_platform.c`, `psx_threads.c`, `psx_gpu.c`, `compat/` | this port | GPL-3.0-or-later |
 
 `core/THIRD_PARTY_NOTICES.md` is pcsx-esp32's notice index. Left out of the copy: the other CPUs'
 recompilers (new_dynarec ARM, lightrec), the other GPU plugins (neon, gles, dfxvideo), libpicofe and the
-platform frontends, libchdr itself (no CHD support), the P4 PIE vector kernels (`unai/*pie*.S`,
-`spu_mix`, `cspace`, `mdec`, `vram`: encoded for v3.x chips only) and pcsx-esp32's own ESP-IDF
-application (`main/`, `components/p4_*`), which this frontend replaces.
+platform frontends, libchdr itself (no CHD support), the PIE kernels outside the GPU (`spu_mix`,
+`cspace`, `mdec`, `vram`), the GPU's `PCSX_GPU_APPROX` pair forms (`*_ap.S`, `*_a2.S`, `lit8p`) and
+pcsx-esp32's own ESP-IDF application (`main/`, `components/p4_*`), which this frontend replaces.
 
 ## On the card
 
@@ -34,7 +34,8 @@ application (`main/`, `components/p4_*`), which this frontend replaces.
   and on exit), save state = `<disc file>.sav` (in-game menu; the browser's Resume loads it).
 - Switches (empty files in `/sd/odroid/data/psx`): `hires` = 512/640-wide and 480-line screens at
   full size (default: the core's `scale_hires`, shown at 320x240); `nojit` = interpreter only (~8 fps);
-  `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code without Zba/Zbb/Zbs on v3.x too (test aid); `nopie` = RTPS/RTPT in C, without PIE.
+  `nogputhread` = GPU on the emulator's thread; `v1jit` = generated code without Zba/Zbb/Zbs on v3.x too (test aid); `nopie` = RTPS/RTPT in C, without PIE;
+  `nogpupie` = the GPU's C spans (`psx_gpu.c`).
 
 ## Controls
 
@@ -76,6 +77,29 @@ application (`main/`, `components/p4_*`), which this frontend replaces.
   here (12 cases measured on both chips). `rv32rec_pie = 0` (`nopie`, or a launcher too old to tell the
   chip revision) leaves both routines out: those ops go to the C handler; MVMVA, DPCS, DCPL and GPF have no
   PIE. DPCS / DCPL were built only when RTPS was; they now key on MVMVA, built in the same block.
+- **GPU: one build per chip generation in one `.papp`.** pcsx-esp32's polygon spans (`unai_poly.c` and
+  `unai_poly_*.S`: textured and Gouraud rows in RV32 assembly with Zba/Zbb, vector passes in PIE) are
+  built for both generations, as e3d builds its SIMD set twice. `build.py` compiles UNAI (`gpulib_if.cpp`)
+  three times: `c` = the C spans, plain RV32IMAFC; `v1` = + the polygon spans with `-march .._xesppie`;
+  `v3` = the same with `-march .._zba_zbb_zbs_zcb_xespv`. Each copy is prelinked (`ld -r
+  --force-group-allocation`: its C++ template instances become its own sections) and every symbol is made
+  local except its 12 `renderer_*` entry points, renamed `renderer_*_<copy>` (objcopy). `psx_gpu.c`
+  forwards gpulib's `renderer_*` calls to the copy picked at start (`papp_chip_rev()`; `nogpupie` or an
+  unknown revision = `c`). The copies add ~520 KB to the image (0.95 -> 1.47 MB).
+  - The assembly's PIE instructions all exist in the v1.x encoding. Its Zb instructions do not: in the
+    v1 copy `compat/zb_v1.inc` (put in front with `-include`) turns `sh1add`, `sh2add`, `min`, `max`,
+    `minu`, `maxu` into RV32I (rd equal to a source handled, labels unique per expansion; 7056 operand
+    and aliasing cases checked against C on the v1 7"), and three sites are patched with a free register
+    (`rori`, `ror` in `unai_poly_gt.S`, `bseti` and an in-place `sh1add` in `unai_poly_rows.S`,
+    `#ifdef __riscv_zbb` / `_zbs` / `_zba`). `objdump` of the v1 copy: 695 PIE instructions, no Zb.
+  - `.iram1.*` sections go to the app's `.text` (`-Diram1=text`); `pie_cfg.h` reads CFG through `a0`
+    (constraint `"cr"` is missing in the v1 build).
+  - `unai_poly.c` compares each PIE pass with its C loop at the first polygon and keeps a pass only when
+    they match; the results are logged (`i unai_poly: ... (passed)`). All passed on the v1 7", the Tab5
+    and the v3 7", the 4 bpp Gouraud pass in all 8 rounding modes.
+  - `GTE_PIE_USED()` (`psx_platform.c`): a PIE pass on the emulator's thread (`nogputhread`) clears the
+    JIT's "rows in q4-q6" bit; on the GPU thread (core 1) its PIE registers are its own. Checked: correct
+    3D with `nogputhread` on the v1 7".
 - **High-res screens.** With the libretro frontend the core converts each frame BGR555 -> RGB565 on the
   emulator's thread (pcsx-esp32's own frontend does it on the GPU thread). A 512x480 interlaced screen
   (Vagrant Story's title) then ran at 34 fps on the v3 7"; with `scale_hires` (one field drawn,
@@ -91,28 +115,33 @@ asked) ... run, video, audio wait, GPU wait`). "fps" = emulated frames per secon
 "shown" = frames the game drew and the frontend presented (auto frameskip leaves some out when the
 sound queue drops under 30 ms).
 
-| Board (chip) | Generated code | Title screen (2D, 320x240 + 512x480 interlaced) | Intro / first room (3D) | Sound |
+| Board (chip) | Generated code, GPU | Title screen (2D, 320x240 + 512x480 interlaced) | Intro / first room (3D) | Sound |
 | --- | --- | --- | --- | --- |
-| Guition 7" v3 (v3.2, COM6) | Zb + PIE | 60 fps, every frame shown | 52-59 fps, ~10 shown/s; GPU thread busy (main waits ~1 s per 5 s) | 44.1 kHz, 472 underruns in a 2.5 min run incl. loading |
-| Guition 7" (v1.0, COM10) | RV32IMC + v1.x PIE | 56 fps, frames shown, skip asked on all | 54-60 fps, ~8 shown/s (45-56 in an earlier build); emulator thread busy | runs ~7-25 % slow in 3D: audible gaps (2583 underruns in 2.5 min) |
-| M5Stack Tab5 (v1.x) | RV32IMC + v1.x PIE | 60 fps | 54-60 fps | 1139 underruns in a 2 min run incl. loading |
+| Guition 7" v3 (v3.2, COM6) | Zb + PIE, v3 GPU | 60 fps, every frame shown | 57-60 fps, 11-18 shown/s; GPU thread less busy (main waits 0-0.8 s per 5 s) | 44.1 kHz, 472 underruns in a 2.5 min run incl. loading |
+| Guition 7" (v1.0, COM10) | RV32IMC + v1.x PIE, v1 GPU | 56 fps, frames shown, skip asked on all | 55-60 fps, ~8 shown/s (45-56 in an earlier build); emulator thread busy | runs ~7-25 % slow in 3D: audible gaps (2583 underruns in 2.5 min) |
+| M5Stack Tab5 (v1.x) | RV32IMC + v1.x PIE, v1 GPU | 60 fps | 55-60 fps, 10-11 shown/s | 1139 underruns in a 2 min run incl. loading |
 
 The intro movie (MDEC, 320x240): 60 fps on the v3 7" and the Tab5, 57-58 fps on the v1 7".
 Without the JIT (interpreter) it runs at ~8 fps.
 
 PIE in RTPS/RTPT on v1.x, same steps on the v1 7" (three 5 s windows once the 3D room runs): 54.8 / 54.4 /
 58.3 fps with it, 57.1 / 51.7 / 57.0 with `nopie`: no difference this scene shows; the GTE transforms are
-not what limits it. The v1.x 3D figures in the table are from the v1.x PIE build.
+not what limits it.
+
+PIE GPU vs the C spans, same steps on the v3 7" (the three 5 s windows once the 3D room runs, where the
+game's frame rate first drops): 57.0 / 58.7 / 60.1 fps, 57 / 90 / 87 frames shown, GPU wait 820 / 104 / 0 ms
+with the v3 GPU; 53.3 / 55.8 / 58.0 fps, 59 / 51 / 76 shown, GPU wait 941 / 898 / 478 ms with `nogpupie`.
+`unai_poly.c`'s own check timings (cycles per pixel, C -> PIE): 4 bpp Gouraud 62 -> 51 (v3 7"),
+76 -> 54 (v1 7"), blended 72 -> 55 (v3 7"), 85 -> 57 (v1 7"). On the v1 boards the emulator's thread, not
+the GPU, sets the pace: the v1 7" showed the same 36-42 frames per 5 s with either GPU.
 
 Where the time goes, and what would help (not done here):
 
-- **v3.x GPU.** pcsx-esp32 builds the core with Zba/Zbb/Zbs + `xespv` and adds hand-written polygon
-  spans (`PCSX_UNAI_FAST_POLYS`, `unai_poly*.S`, PIE spans), the BGR -> RGB565 conversion, SPU mixing and
-  VRAM copies in PIE. Here the GPU is the stock UNAI C code built for RV32IMAFC. Bringing those back for
-  v3.x only (per-file `-march`, picked at run time, as `tools/perf_bench`'s e3d does) is the main gain
-  left on v3 boards.
-- **v1.x CPU.** Without Zb* the generated code is longer. The GPU kernels above could be built for v1.x
-  too (`xesppie`), but upstream's row code also uses Zba/Zbb, which v1.x lacks.
+- **The other PIE kernels.** pcsx-esp32 also has PIE for the BGR -> RGB565 conversion (`cspace`), SPU
+  mixing, VRAM line copies and MDEC output; they run on the emulator's thread, the one that limits the
+  v1 boards. The same two-copy build applies (MDEC uses `esp.vsl.s32`, which v1.x lacks: C there).
+  Each would have to clear the JIT's PIE rows (`GTE_PIE_USED`) as the GPU spans do.
+- **v1.x CPU.** Without Zb* the generated code is longer.
 - Hot code runs from PSRAM (the app image); pcsx-esp32 keeps its GPU spans and the recompiler's
   dispatch in IRAM. PAPP_FAST could hold some of them.
 - Upstream's own frontend converts frames on the GPU thread (`pl_vout_async`); with `hires` on, that

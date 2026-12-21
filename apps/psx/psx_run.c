@@ -12,7 +12,8 @@
  *          L/R = L1/R1, Select/Start; Select + L / Select + R = L2 / R2.
  *          The left screen edge = menu, the right edge = volume (X / Y are game buttons)
  *   JIT    executable PSRAM from the launcher (papp_code_alloc, MEM v2), else the interpreter;
- *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code without Zb* on v3.x too; SAVE_DIR/nopie = GTE transforms without PIE
+ *          SAVE_DIR/nojit = interpreter; SAVE_DIR/hires = 512/640-wide, 480-line frames at full size; SAVE_DIR/v1jit = generated code without Zb* on v3.x too; SAVE_DIR/nopie = GTE transforms without PIE;
+ *          SAVE_DIR/nogpupie = the GPU's C spans (psx_gpu.c)
  *   BIOS   /sd/roms/psx/scph5501.bin (or scph1001, scph5500, scph5502, scph7001, scph101,
  *          psxonpsp660) when present, else the core's HLE BIOS
  *   cards  memory card 1 = SAVE_DIR/<disc>.srm (written when it changes, and on exit);
@@ -43,6 +44,7 @@ extern bool psx_nojit, psx_gpu_thread_off;
 extern unsigned psx_code_bytes;
 extern uint32_t psx_gpu_wait_us;
 extern int rv32rec_zb, rv32rec_pie, rv32rec_pie_v1;     /* rv32rec_gen.c: Zba/Zbb/Zbs, PIE and its encoding in generated code */
+const char *psx_gpu_pick(int chip_rev, int no_pie);     /* psx_gpu.c: the GPU build for this chip */
 
 /* ── libretro callbacks ────────────────────────────────────────────────── */
 
@@ -342,6 +344,7 @@ void psx_run(const char *disc)
     rv32rec_pie_v1 = rev < 300;
     papp_log("PSX: generated code %s, %s\n", rv32rec_zb ? "with Zba/Zbb/Zbs" : "in plain RV32IMC",
              !rv32rec_pie ? "no PIE" : rv32rec_pie_v1 ? "PIE in the v1.x encoding" : "PIE in the v3.x encoding");
+    papp_log("PSX: GPU with %s\n", psx_gpu_pick(rev, file_exists(SAVE_DIR "/nogpupie")));
     odroid_input_xy_menu_disable = true;                /* X / Y are Triangle / Square */
 
     retro_set_environment(environment);
