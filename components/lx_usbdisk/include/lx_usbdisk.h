@@ -39,16 +39,17 @@ typedef struct {
 /* A raw ISO file location is tied to the device that supplied it. */
 typedef struct {
     uint32_t extent;
-    uint32_t size;
+    uint64_t size;
     uint8_t device_index;
     uint32_t device_generation;
+    void *private_data;           /* UDF stream, NULL for ISO9660 */
 } lx_usbdisk_iso_file_t;
 
-/* Read-only ISO9660 entries from an unmounted USB optical disc. Names are
+/* Read-only ISO9660 or UDF entries from an unmounted USB optical disc. Names are
  * exposed without ISO version suffixes (for example, FILE.TXT;1 -> FILE.TXT). */
 typedef struct {
     char name[96];
-    uint32_t size;
+    uint64_t size;
     bool is_dir;
 } lx_usbdisk_iso_entry_t;
 
@@ -77,16 +78,17 @@ void lx_usbdisk_return_lent(void);
 /* true if path is on the USB drive ("/usb" or "/usb/...") */
 bool lx_usbdisk_is_path(const char *path);
 
-/* List an ISO9660 directory on the unmounted USB drive. Directories are
+/* List an ISO9660/UDF directory on the unmounted USB drive. Directories are
  * addressed with the existing /usb path, e.g. /usb/ATOMINST. Returns
  * ESP_ERR_NO_MEM when the directory has more entries than capacity. */
 esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
                               size_t capacity, size_t *count);
 
-/* Resolve and read a regular ISO9660 file without mounting or writing to the disc. */
+/* Resolve and read a regular ISO9660/UDF file without mounting or writing to the disc. */
 esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file);
-esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t offset,
+esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint64_t offset,
                                  void *buffer, size_t length, size_t *read_bytes);
+void lx_usbdisk_iso_close(lx_usbdisk_iso_file_t *file);
 
 #ifdef __cplusplus
 }
