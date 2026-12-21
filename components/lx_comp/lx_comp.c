@@ -135,8 +135,10 @@ esp_err_t lx_comp_init(void)
     SemaphoreHandle_t idle = xSemaphoreCreateBinary();
     if (s_go && idle) {
         xSemaphoreGive(idle);
-        /* internal stack: the PPA driver and the flip may touch flash-cache-sensitive code */
-        if (xTaskCreatePinnedToCore(present_worker, "lx_present", 4096, NULL, 15, NULL, tskNO_AFFINITY) == pdPASS)
+        /* internal stack: the PPA driver and the flip may touch flash-cache-sensitive code. Core 1: apps run
+         * their main loop on core 0, and the worker's cache syncs hold interrupts off there (v1.x 7": 11 % of
+         * core 0 in an emulator movie) */
+        if (xTaskCreatePinnedToCore(present_worker, "lx_present", 4096, NULL, 15, NULL, 1) == pdPASS)
             s_idle = idle;
     }
     if (!s_idle) ESP_LOGW(TAG, "no present worker: presents are synchronous");
