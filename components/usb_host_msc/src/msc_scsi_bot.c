@@ -394,12 +394,19 @@ esp_err_t bot_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, 
     msc_csw_t csw;
     msc_endpoint_t ep = (cbw->flags & CWB_FLAG_DIRECTION_IN) ? MSC_EP_IN : MSC_EP_OUT;
 
+    /* Launcher: an optical drive (SFF-8020i) that fails a transfer gets a reset recovery, so a
+     * slow or confused drive takes the next command. Other drives keep upstream's behaviour: a
+     * pulled stick must fail at once, not wait for a reset. */
+    const bool optical = device->config.subclass == SFF8020I_COMMAND_SET;
+    const uint8_t opcode = ((uint8_t *)(cbw + 1))[0];
+
     // 1. Command transport
     esp_err_t err = msc_bulk_transfer(device, (uint8_t *)cbw, CBW_SIZE, MSC_EP_OUT);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "BOT opcode 0x%02x command-block transfer failed: %s",
-                 ((uint8_t *)(cbw + 1))[0], esp_err_to_name(err));
-        msc_host_reset_recovery(device);
+        if (optical) {
+            ESP_LOGW(TAG, "optical opcode 0x%02x: command transfer failed: %s", opcode, esp_err_to_name(err));
+            msc_host_reset_recovery(device);
+        }
         return err;
     }
 
@@ -407,18 +414,19 @@ esp_err_t bot_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, 
     if (data) {
         err = msc_bulk_transfer(device, (uint8_t *)data, size, ep);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "BOT opcode 0x%02x data transfer failed (%u bytes): %s",
-                     ((uint8_t *)(cbw + 1))[0], (unsigned)size, esp_err_to_name(err));
-            msc_host_reset_recovery(device);
+            if (optical) {
+                ESP_LOGW(TAG, "optical opcode 0x%02x: data transfer of %u bytes failed: %s", opcode,
+                         (unsigned)size, esp_err_to_name(err));
+                msc_host_reset_recovery(device);
+            }
             return err;
         }
     }
 
     // 3. Status transport
     err = msc_bulk_transfer(device, (uint8_t *)&csw, sizeof(msc_csw_t), MSC_EP_IN);
-    if (err != ESP_OK && err != ESP_ERR_MSC_STALL) {
-        ESP_LOGW(TAG, "BOT opcode 0x%02x status transfer failed: %s",
-                 ((uint8_t *)(cbw + 1))[0], esp_err_to_name(err));
+    if (optical && err != ESP_OK && err != ESP_ERR_MSC_STALL) {
+        ESP_LOGW(TAG, "optical opcode 0x%02x: status transfer failed: %s", opcode, esp_err_to_name(err));
         msc_host_reset_recovery(device);
     }
 
@@ -580,9 +588,13 @@ esp_err_t scsi_cmd_unit_ready(msc_host_device_handle_t dev)
         .opcode = SCSI_CMD_TEST_UNIT_READY,
     };
 
-    /* The readiness loop owns REQUEST SENSE. Issuing it here as well consumes the
-     * unit-attention/not-ready sense before the caller can decide whether to retry. */
-    return bot_execute_command(device, &cbw.base, NULL, 0);
+    esp_err_t ret = bot_execute_command(device, &cbw.base, NULL, 0);
+    /* Launcher: on an optical drive the caller reads the sense itself (a REQUEST SENSE here
+     * would use up the not-ready / unit-attention answer the readiness loop waits on). */
+    if (unlikely(ret != ESP_OK) && device->config.subclass != SFF8020I_COMMAND_SET) {
+        MSC_RETURN_ON_ERROR( scsi_cmd_sense(device, NULL));
+    }
+    return ret;
 }
 
 esp_err_t scsi_cmd_start_stop(msc_host_device_handle_t dev, bool start)

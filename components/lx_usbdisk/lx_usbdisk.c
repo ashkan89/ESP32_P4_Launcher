@@ -86,17 +86,27 @@ static volatile uint32_t s_gen;
  * drives, in PSRAM (internal RAM is short), allocated on the first disc read and kept. */
 static uint8_t *s_iso_sector;
 
+/* UDF discs (DVD, Blu-ray data discs) through libudfread. Every call here runs under s_io, which
+ * also keeps the drive's handle from being uninstalled. A volume (libudfread's parsed descriptors
+ * and directory tree) is kept per drive while its disc stays in, so listing and opening don't read
+ * the disc's structures again; a disc that isn't UDF is remembered too (s_udf_none), so ISO 9660
+ * discs aren't probed for UDF on every call. Open files hold a reference; a volume whose disc went
+ * away is freed when its last file closes. */
 typedef struct {
     udfread_block_input input; /* first member: the block callbacks cast this pointer */
     uint8_t device_index;
     uint32_t device_generation;
     udfread *reader;
+    int refs;                  /* open files */
 } optical_udf_t;
 
 typedef struct {
     optical_udf_t *volume;
     UDFFILE *stream;
 } optical_udf_file_t;
+
+static optical_udf_t *s_udf[LX_USBDISK_MAX_DEVICES];     /* the drive's current disc, if UDF */
+static uint32_t s_udf_none[LX_USBDISK_MAX_DEVICES];      /* generation found not to be UDF */
 
 /* libudfread normally links a host-file input backend as well. The launcher supplies
  * raw SCSI blocks instead, so keep the public convenience function linkable but disabled. */
@@ -112,63 +122,91 @@ static int udf_input_close(udfread_block_input *input)
     return 0;
 }
 
+/* The drive still holds the disc the volume was opened on: its handle, else NULL. s_mx is held
+ * only for the check, so screens don't wait for a slow optical read. */
+static msc_host_device_handle_t udf_device(const optical_udf_t *volume, uint32_t *block,
+                                           uint32_t *blocks)
+{
+    usb_disk_t *u = &s_disks[volume->device_index];
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    msc_host_device_handle_t dev = u->dev && !u->gone && !u->mounted &&
+                                   u->generation == volume->device_generation &&
+                                   u->block && ISO_SECTOR_BYTES % u->block == 0 ? u->dev : NULL;
+    *block = u->block;
+    *blocks = u->blocks;
+    xSemaphoreGive(s_mx);
+    return dev;
+}
+
+/* libudfread reads whole 2048-byte blocks; a USB transfer is at most CHUNK_BYTES. */
 static int udf_input_read(udfread_block_input *input, uint32_t lba, void *buffer,
                           uint32_t nblocks, int flags)
 {
     (void)flags;
     optical_udf_t *volume = (optical_udf_t *)input;
-    if (!volume || !buffer || !nblocks || volume->device_index >= LX_USBDISK_MAX_DEVICES)
-        return -1;
-    usb_disk_t *u = &s_disks[volume->device_index];
-    if (!s_mx) return -1;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    if (!u->dev || u->gone || u->mounted || u->generation != volume->device_generation ||
-        !u->block || ISO_SECTOR_BYTES % u->block) {
-        xSemaphoreGive(s_mx);
-        return -1;
+    if (!buffer || !nblocks) return -1;
+    uint32_t block, blocks;
+    msc_host_device_handle_t dev = udf_device(volume, &block, &blocks);
+    if (!dev) return -1;
+    const uint32_t per = ISO_SECTOR_BYTES / block;            /* device sectors per UDF block */
+    const uint64_t first = (uint64_t)lba * per;
+    if (first + (uint64_t)nblocks * per > blocks) return -1;
+    uint8_t *out = buffer;
+    for (uint32_t done = 0; done < nblocks; ) {
+        uint32_t n = nblocks - done;
+        if (n > CHUNK_BYTES / ISO_SECTOR_BYTES) n = CHUNK_BYTES / ISO_SECTOR_BYTES;
+        if (scsi_cmd_read10(dev, out + (size_t)done * ISO_SECTOR_BYTES,
+                            (uint32_t)(first + (uint64_t)done * per), n * per, block) != ESP_OK)
+            return done ? (int)done : -1;
+        done += n;
     }
-    const uint32_t physical_per_udf = ISO_SECTOR_BYTES / u->block;
-    const uint64_t physical_lba = (uint64_t)lba * physical_per_udf;
-    const uint64_t physical_count = (uint64_t)nblocks * physical_per_udf;
-    const uint64_t media_blocks = (uint64_t)u->blocks;
-    if (physical_lba + physical_count > media_blocks || physical_lba > UINT32_MAX ||
-        physical_count > UINT16_MAX || nblocks > UINT32_MAX / ISO_SECTOR_BYTES ||
-        (uint64_t)nblocks * ISO_SECTOR_BYTES > SIZE_MAX) {
-        xSemaphoreGive(s_mx);
-        return -1;
-    }
-    esp_err_t err = scsi_cmd_read10(u->dev, buffer, (uint32_t)physical_lba,
-                                    (uint32_t)physical_count, (uint32_t)(nblocks * ISO_SECTOR_BYTES));
-    xSemaphoreGive(s_mx);
-    return err == ESP_OK ? (int)nblocks : -1;
+    return (int)nblocks;
 }
 
 static uint32_t udf_input_size(udfread_block_input *input)
 {
-    optical_udf_t *volume = (optical_udf_t *)input;
-    if (!volume || volume->device_index >= LX_USBDISK_MAX_DEVICES) return 0;
-    usb_disk_t *u = &s_disks[volume->device_index];
-    if (!s_mx) return 0;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    uint64_t bytes = (!u->gone && u->dev && u->generation == volume->device_generation)
-                         ? (uint64_t)u->blocks * u->block : 0;
-    xSemaphoreGive(s_mx);
-    uint64_t blocks = bytes / ISO_SECTOR_BYTES;
-    return blocks > UINT32_MAX ? UINT32_MAX : (uint32_t)blocks;
+    uint32_t block, blocks;
+    if (!udf_device((optical_udf_t *)input, &block, &blocks)) return 0;
+    uint64_t udf_blocks = (uint64_t)blocks * block / ISO_SECTOR_BYTES;
+    return udf_blocks > UINT32_MAX ? UINT32_MAX : (uint32_t)udf_blocks;
 }
 
-static optical_udf_t *udf_volume_open(usb_disk_t *u)
+static void udf_volume_free(optical_udf_t *volume)
 {
-    if (!u || !s_mx) return NULL;
+    udfread_close(volume->reader);
+    heap_caps_free(volume);
+}
+
+/* Drop the drive's cached volume (disc changed, drive removed); open files keep theirs alive. */
+static void udf_forget(unsigned index)
+{
+    optical_udf_t *volume = s_udf[index];
+    s_udf[index] = NULL;
+    s_udf_none[index] = 0;
+    if (volume && !volume->refs) udf_volume_free(volume);
+}
+
+/* The UDF volume of the disc in drive u, with a reference taken; NULL if it isn't UDF. */
+static optical_udf_t *udf_volume_get(usb_disk_t *u)
+{
+    const unsigned index = (unsigned)(u - s_disks);
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    bool available = u->dev && !u->gone && !u->mounted;
-    uint8_t device_index = (uint8_t)(u - s_disks);
-    uint32_t generation = u->generation;
+    const bool available = u->dev && !u->gone && !u->mounted && u->blocks;
+    const uint32_t generation = u->generation;
     xSemaphoreGive(s_mx);
-    if (!available || device_index >= LX_USBDISK_MAX_DEVICES) return NULL;
-    optical_udf_t *volume = calloc(1, sizeof(*volume));
+    if (!available || index >= LX_USBDISK_MAX_DEVICES) return NULL;
+    optical_udf_t *volume = s_udf[index];
+    if (volume && volume->device_generation == generation) {
+        volume->refs++;
+        return volume;
+    }
+    if (volume || s_udf_none[index]) {
+        if (s_udf_none[index] == generation && !volume) return NULL;
+        udf_forget(index);                                  /* another disc now */
+    }
+    volume = heap_caps_calloc(1, sizeof(*volume), MALLOC_CAP_SPIRAM);
     if (!volume) return NULL;
-    volume->device_index = device_index;
+    volume->device_index = (uint8_t)index;
     volume->device_generation = generation;
     volume->input.close = udf_input_close;
     volume->input.read = udf_input_read;
@@ -176,17 +214,19 @@ static optical_udf_t *udf_volume_open(usb_disk_t *u)
     volume->reader = udfread_init();
     if (!volume->reader || udfread_open_input(volume->reader, &volume->input) < 0) {
         if (volume->reader) udfread_close(volume->reader);
-        free(volume);
+        heap_caps_free(volume);
+        s_udf_none[index] = generation;                     /* ISO 9660 only: don't probe again */
         return NULL;
     }
+    ESP_LOGI(TAG, "%s: UDF disc", u->root);
+    s_udf[index] = volume;
+    volume->refs = 1;
     return volume;
 }
 
-static void udf_volume_close(optical_udf_t *volume)
+static void udf_volume_put(optical_udf_t *volume)
 {
-    if (!volume) return;
-    udfread_close(volume->reader);
-    free(volume);
+    if (--volume->refs == 0 && s_udf[volume->device_index] != volume) udf_volume_free(volume);
 }
 
 static const char *disc_relative_path(const usb_disk_t *u, const char *path)
@@ -201,17 +241,17 @@ static esp_err_t udf_list_unlocked(usb_disk_t *u, const char *path,
                                    size_t *count)
 {
     *count = 0;
-    optical_udf_t *volume = udf_volume_open(u);
+    optical_udf_t *volume = udf_volume_get(u);
     if (!volume) return ESP_ERR_NOT_SUPPORTED;
     const char *relative = disc_relative_path(u, path);
     char udf_path[ISO_PATH_BYTES];
     if (snprintf(udf_path, sizeof(udf_path), "/%s", relative) >= (int)sizeof(udf_path)) {
-        udf_volume_close(volume);
+        udf_volume_put(volume);
         return ESP_ERR_INVALID_SIZE;
     }
     UDFDIR *dir = udfread_opendir(volume->reader, udf_path);
     if (!dir) {
-        udf_volume_close(volume);
+        udf_volume_put(volume);
         return ESP_ERR_NOT_FOUND;
     }
     struct udfread_dirent item;
@@ -228,49 +268,46 @@ static esp_err_t udf_list_unlocked(usb_disk_t *u, const char *path,
         }
         entry->name[n] = 0;
         entry->is_dir = item.d_type == UDF_DT_DIR;
-        if (!entry->is_dir) {
-            char file_path[ISO_PATH_BYTES];
-            if (snprintf(file_path, sizeof(file_path), "/%s%s%s", relative,
-                         *relative ? "/" : "", entry->name) < (int)sizeof(file_path)) {
-                UDFFILE *file = udfread_file_open(volume->reader, file_path);
-                if (file) {
-                    int64_t file_size = udfread_file_size(file);
-                    if (file_size > 0) entry->size = (uint64_t)file_size;
-                    udfread_file_close(file);
-                }
+        if (!entry->is_dir) {          /* the size is in the file's entry: one block read */
+            UDFFILE *file = udfread_file_openat(dir, item.d_name);
+            if (file) {
+                int64_t file_size = udfread_file_size(file);
+                if (file_size > 0) entry->size = (uint64_t)file_size;
+                udfread_file_close(file);
             }
         }
     }
     udfread_closedir(dir);
-    udf_volume_close(volume);
+    udf_volume_put(volume);
     return err;
 }
 
 static esp_err_t udf_open_unlocked(usb_disk_t *u, const char *path, lx_usbdisk_iso_file_t *file)
 {
-    optical_udf_t *volume = udf_volume_open(u);
+    optical_udf_t *volume = udf_volume_get(u);
     if (!volume) return ESP_ERR_NOT_SUPPORTED;
     const char *relative = disc_relative_path(u, path);
     char udf_path[ISO_PATH_BYTES];
     if (snprintf(udf_path, sizeof(udf_path), "/%s", relative) >= (int)sizeof(udf_path)) {
-        udf_volume_close(volume);
+        udf_volume_put(volume);
         return ESP_ERR_INVALID_SIZE;
     }
     UDFFILE *stream = udfread_file_open(volume->reader, udf_path);
     if (!stream) {
-        udf_volume_close(volume);
+        udf_volume_put(volume);
         return ESP_ERR_NOT_FOUND;
     }
     int64_t file_size = udfread_file_size(stream);
-    optical_udf_file_t *private_data = calloc(1, sizeof(*private_data));
+    optical_udf_file_t *private_data = heap_caps_calloc(1, sizeof(*private_data), MALLOC_CAP_SPIRAM);
     if (file_size < 0 || !private_data) {
         udfread_file_close(stream);
-        udf_volume_close(volume);
-        free(private_data);
+        udf_volume_put(volume);
+        heap_caps_free(private_data);
         return file_size < 0 ? ESP_ERR_INVALID_SIZE : ESP_ERR_NO_MEM;
     }
     private_data->volume = volume;
     private_data->stream = stream;
+    memset(file, 0, sizeof(*file));
     file->size = (uint64_t)file_size;
     file->device_index = volume->device_index;
     file->device_generation = volume->device_generation;
@@ -526,17 +563,10 @@ static esp_err_t lx_usbdisk_iso_read_at_unlocked(const lx_usbdisk_iso_file_t *fi
     if (length > (size_t)(file->size - offset)) length = file->size - offset;
     if (file->private_data) {
         optical_udf_file_t *private_data = file->private_data;
-        if (!private_data->stream || !private_data->volume ||
-            file->device_index >= LX_USBDISK_MAX_DEVICES) return ESP_ERR_INVALID_STATE;
-        usb_disk_t *u = &s_disks[file->device_index];
-        if (!s_mx) return ESP_ERR_INVALID_STATE;
-        xSemaphoreTake(s_mx, portMAX_DELAY);
-        bool valid = u->dev && !u->gone && !u->mounted &&
-                     u->generation == file->device_generation;
-        xSemaphoreGive(s_mx);
-        if (!valid || offset > INT64_MAX ||
+        uint32_t block, blocks;
+        if (!udf_device(private_data->volume, &block, &blocks) || offset > INT64_MAX ||
             udfread_file_seek(private_data->stream, (int64_t)offset, UDF_SEEK_SET) < 0)
-            return ESP_ERR_INVALID_STATE;
+            return ESP_ERR_INVALID_STATE;          /* the disc changed or the drive is gone */
         ssize_t n = udfread_file_read(private_data->stream, buffer, length);
         if (n < 0) return ESP_FAIL;
         *read_bytes = (size_t)n;
@@ -546,30 +576,44 @@ static esp_err_t lx_usbdisk_iso_read_at_unlocked(const lx_usbdisk_iso_file_t *fi
     if (file->device_index >= LX_USBDISK_MAX_DEVICES) return ESP_ERR_INVALID_ARG;
     usb_disk_t *u = &s_disks[file->device_index];
     if (!s_mx) return ESP_ERR_INVALID_STATE;
+    /* Check under s_mx, read under s_io only (held by the caller): screens don't wait for the drive. */
     xSemaphoreTake(s_mx, portMAX_DELAY);
     const uint64_t total_iso_sectors = (uint64_t)u->blocks * u->block / ISO_SECTOR_BYTES;
-    if (!u->dev || u->gone || u->mounted || file->device_generation != u->generation ||
-        file->extent >= total_iso_sectors ||
-        ((uint64_t)file->size + ISO_SECTOR_BYTES - 1) / ISO_SECTOR_BYTES >
-            total_iso_sectors - file->extent) {
-        xSemaphoreGive(s_mx);
-        return ESP_ERR_INVALID_STATE;
-    }
+    const bool valid = u->dev && !u->gone && !u->mounted && file->device_generation == u->generation &&
+        u->block && ISO_SECTOR_BYTES % u->block == 0 && file->extent < total_iso_sectors &&
+        ((uint64_t)file->size + ISO_SECTOR_BYTES - 1) / ISO_SECTOR_BYTES <=
+            total_iso_sectors - file->extent;
+    msc_host_device_handle_t dev = u->dev;
+    const uint32_t block = u->block;
+    xSemaphoreGive(s_mx);
+    if (!valid) return ESP_ERR_INVALID_STATE;
+    const uint32_t per = ISO_SECTOR_BYTES / block;     /* device sectors per ISO block */
     uint8_t *out = buffer;
     uint32_t position = (uint32_t)offset;
     while (*read_bytes < length) {
         const uint32_t within = position % ISO_SECTOR_BYTES;
-        size_t chunk = ISO_SECTOR_BYTES - within;
-        if (chunk > length - *read_bytes) chunk = length - *read_bytes;
-        if (!iso_read_sector(u, file->extent + position / ISO_SECTOR_BYTES)) {
-            xSemaphoreGive(s_mx);
-            return ESP_FAIL;
+        const uint32_t lba = file->extent + position / ISO_SECTOR_BYTES;
+        size_t left = length - *read_bytes;
+        if (!within && left >= ISO_SECTOR_BYTES) {
+            /* whole blocks straight into the caller's buffer, CHUNK_BYTES per transfer */
+            uint32_t n = (uint32_t)(left / ISO_SECTOR_BYTES);
+            if (n > CHUNK_BYTES / ISO_SECTOR_BYTES) n = CHUNK_BYTES / ISO_SECTOR_BYTES;
+            if (scsi_cmd_read10(dev, out + *read_bytes, lba * per, n * per, block) != ESP_OK)
+                return ESP_FAIL;
+            position += n * ISO_SECTOR_BYTES;
+            *read_bytes += (size_t)n * ISO_SECTOR_BYTES;
+            continue;
         }
+        /* part of a block: through the shared sector buffer (s_io keeps it to one user) */
+        if (!s_iso_sector) s_iso_sector = heap_caps_malloc(ISO_SECTOR_BYTES, MALLOC_CAP_SPIRAM);
+        if (!s_iso_sector) return ESP_ERR_NO_MEM;
+        if (scsi_cmd_read10(dev, s_iso_sector, lba * per, per, block) != ESP_OK) return ESP_FAIL;
+        size_t chunk = ISO_SECTOR_BYTES - within;
+        if (chunk > left) chunk = left;
         memcpy(out + *read_bytes, s_iso_sector + within, chunk);
         position += (uint32_t)chunk;
         *read_bytes += chunk;
     }
-    xSemaphoreGive(s_mx);
     return ESP_OK;
 }
 
@@ -610,8 +654,8 @@ void lx_usbdisk_iso_close(lx_usbdisk_iso_file_t *file)
     if (s_io) xSemaphoreTake(s_io, portMAX_DELAY);
     optical_udf_file_t *private_data = file->private_data;
     udfread_file_close(private_data->stream);
-    udf_volume_close(private_data->volume);
-    free(private_data);
+    udf_volume_put(private_data->volume);
+    heap_caps_free(private_data);
     file->private_data = NULL;
     if (s_io) xSemaphoreGive(s_io);
 }
@@ -733,6 +777,7 @@ static void drop_device(unsigned index)
     }
     if (u->dev) {
         xSemaphoreTake(s_io, portMAX_DELAY);         /* no disc read is using the handle */
+        udf_forget(index);
         msc_host_uninstall_device(u->dev);
         xSemaphoreGive(s_io);
     }

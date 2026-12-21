@@ -332,7 +332,7 @@ static esp_err_t msc_deinit_device(msc_device_t *dev, bool install_failed)
 static esp_err_t msc_wait_for_ready_state(msc_device_t *dev, size_t timeout_ms)
 {
     esp_err_t err;
-    scsi_sense_data_t sense;
+    scsi_sense_data_t sense, last = { 0 };
     const bool optical = dev->config.subclass == SFF8020I_COMMAND_SET;
     const uint32_t poll_interval_ms = optical ? OPTICAL_READY_POLL_INTERVAL_MS : 100;
     uint32_t trials = MAX(1, timeout_ms / poll_interval_ms);
@@ -344,9 +344,14 @@ static esp_err_t msc_wait_for_ready_state(msc_device_t *dev, size_t timeout_ms)
         } else {
             // Some MSC devices report 'NOT READY TO READY TRANSITION - MEDIA CHANGED', which isn't cleared until a REQUEST SENSE is performed.
             MSC_RETURN_ON_ERROR( scsi_cmd_sense(dev, &sense) );
-            if (dev->config.subclass == SFF8020I_COMMAND_SET) {
-                ESP_LOGI(TAG, "optical readiness sense: key=0x%02x asc=0x%02x ascq=0x%02x",
-                         sense.key, sense.code, sense.code_q);
+            if (optical) {
+                if (sense.key != last.key || sense.code != last.code || sense.code_q != last.code_q)
+                    ESP_LOGI(TAG, "optical drive not ready: key=0x%02x asc=0x%02x ascq=0x%02x",
+                             sense.key, sense.code, sense.code_q);
+                last = sense;
+                /* Launcher: MEDIUM NOT PRESENT won't change by waiting: no 2-minute stall
+                 * of the USB drive task for an empty drive. */
+                if (sense.key == MSC_NOT_READY && sense.code == 0x3A) return ESP_ERR_NOT_FOUND;
             }
             if (sense.key != MSC_NOT_READY &&
                     sense.key != MSC_UNIT_ATTENTION &&
@@ -638,7 +643,11 @@ esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle
                               OPTICAL_WAIT_FOR_READY_TIMEOUT_MS : WAIT_FOR_READY_TIMEOUT_MS;
     ret = msc_wait_for_ready_state(msc_device, ready_timeout_ms);
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "MSC addr %u TEST UNIT READY failed: %s", device_address, esp_err_to_name(ret));
+        if (ret == ESP_ERR_NOT_FOUND)
+            ESP_LOGW(TAG, "MSC addr %u: no disc in the optical drive (insert one, then plug the drive in again)",
+                     device_address);
+        else
+            ESP_LOGW(TAG, "MSC addr %u TEST UNIT READY failed: %s", device_address, esp_err_to_name(ret));
         goto fail;
     }
     ret = scsi_cmd_read_capacity(msc_device, &block_size, &block_count);
@@ -882,5 +891,10 @@ esp_err_t msc_host_reset_recovery(msc_host_device_handle_t device)
     // Clear feature will fail if there is not STALL on the endpoint, so we don't check the errors here
     clear_feature(device, device->config.bulk_in_ep);
     clear_feature(device, device->config.bulk_out_ep);
+    /* Launcher: optical drives skip the wait (the reset is part of a failing command there, and
+     * the wait would send more commands from inside it); other drives as upstream. */
+    if (device->config.subclass != SFF8020I_COMMAND_SET) {
+        MSC_RETURN_ON_ERROR( msc_wait_for_ready_state(device, WAIT_FOR_READY_TIMEOUT_MS) );
+    }
     return ESP_OK;
 }
