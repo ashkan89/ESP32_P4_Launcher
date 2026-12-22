@@ -1,34 +1,38 @@
-# ESP32-P4 Launcher [![Discord Chat](https://img.shields.io/discord/1562983535898533920.svg)](https://discord.gg/nf5tPjMbUY)
+# ESP32-P4 Launcher — Turn Your Board into a Tiny Computer!
 
-**Run applications from an SD card on an ESP32-P4, the way a PC runs a program from a disk.**
+[![Discord Chat](https://img.shields.io/discord/1562983535898533920.svg)](https://discord.gg/nf5tPjMbUY)
 
-The launcher is a permanent firmware that stays in flash. Applications are `.papp` files on the SD card.
-Pick one and it is loaded into PSRAM, relocated, linked to the launcher's services and started.
-There's no reflashing, no reboot and no flash wear. When it exits, every resource it used is reclaimed.
+![The launcher's home screen on the 7-inch board](docs/images/home.png)
 
-The Store on the board has **91 apps** today, installed over Wi-Fi with one tap:
+**Not just a retro-gaming launcher — a complete application platform for ESP32-P4.**
 
-- **21 emulators,** from Atari 2600, NES and Game Boy up to SNES, Genesis, Neo Geo, Game Boy Advance (with a
-  RISC-V JIT), Commodore 64, WonderSwan, Neo Geo Pocket and Arduboy
-- **Games:** Doom, Quake, Duke Nukem 3D, Descent, OpenTyrian, and community games such as Quake II, OpenLara
-  (Tomb Raider), Red Alert, Wargus and a set of 3D games on the project's own e3d engine
-- **Tools:** a web browser (NetSurf, with JavaScript), Media Player (MP4/H.264, MP3, AAC), Camera, Files,
-  Clock, Calculator, a text editor, an Internet Archive client, an SSH terminal and more
-- **Education:** 11 apps that show what the chip can do, from a Mandelbrot race between cores to a synth,
-  a physics playground, LVGL widgets and Bluetooth, Wi-Fi and ESP-NOW remotes
+- **Run applications directly from an SD card,** just like a PC runs programs from a disk.
+- **No reflashing, no rebooting, no flash wear:** launch, switch, and exit apps instantly.
+- **Almost 100 apps already available** through the built-in Wi-Fi Store: 22 emulators (including PS1, GBA, Neo Geo
+  and much more), games, a 3D engine with amazing native 3D games, tools and educational demos.
+- **Play** Doom, Quake, Duke Nukem 3D, Descent 1 & 2, PlayStation and much more.
+- **Browse the web** with JavaScript, play MP4/H.264 media, use the camera, SSH terminal, text editor, calculator
+  and more.
+- **A powerful PAPP architecture** loads relocatable applications into PSRAM, with a dedicated SDK for
+  [creating your own](#writing-your-own-papp).
+- **One application binary and one SD card** work across all supported boards — no rebuilding apps for each display.
+- **Rich hardware support:** touchscreens, audio, USB and Bluetooth controllers (Bluetooth through a USB dongle),
+  keyboards, mice, multiplayer, Wi-Fi, BLE and ESP-NOW.
+- **Modern LVGL interface,** built-in Store, automatic update checks, crash reports and rollback protection.
+- **Ready to go:** supported Guition, M5Stack, Waveshare and Elecrow [boards](#hardware), with ready-to-flash
+  firmware and guided first-time setup.
+- **Want to port your own board?** Hardware support is isolated behind a clean BSP interface. A focused
+  [porting guide](docs/PORTING_GUIDE.md), existing board implementations and AI coding assistants make adapting a
+  new board remarkably approachable.
+- **Open-source, actively developed,** and built for makers who want to push the ESP32-P4 far beyond the usual limits.
+- And many more features you'll be amazed to find supported!
 
-The same launcher runs on six boards from Guition, M5Stack, Waveshare and Elecrow, from 3.5" to 7", and the same
-`.papp` files and SD card work on all of them.
-
-**Try it without installing anything:** flash your board from the browser with Espressif's ESP Tool page,
-put in an empty SD card, and the setup takes you through Wi-Fi and the apps you want, see
-[Getting started](#getting-started).
-
-![The Games folder on the 7-inch board](docs/images/games.png)
+**[Flash it](#getting-started). Insert an SD card (an automated setup process will guide you). Discover what your
+ESP32-P4 can really do!**
 
 | Launcher version | App ABI | Toolchain | Boards |
 |---|---|---|---|
-| 0.51.1 | 2.0-preview | ESP-IDF v5.5.6 | Guition ESP32-P4 4.3" and JC1060P470C 7" (chip v1.x or v3.x), M5Stack Tab5, Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 and -7B, Elecrow All-in-one Starter Kit. Details: [Hardware](#hardware); which boards qualify: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPORT.md) |
+| 0.52.1 | 2.0-preview | ESP-IDF v5.5.6 | Guition ESP32-P4 4.3" and JC1060P470C 7" (chip v1.x or v3.x), M5Stack Tab5, Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 and -7B, Elecrow All-in-one Starter Kit. Details: [Hardware](#hardware); which boards qualify: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPORT.md) |
 
 > **Status: active development.** The ABI is a preview and may still change. Everything below describes
 > what exists in the code today. What could come next is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -61,10 +65,10 @@ ones come from the 7" board (launcher 0.51), the 800×480 ones from the 4.3" boa
 
 | | |
 |---|---|
-| ![Home screen](docs/images/home.png) | ![Education folder](docs/images/folders.png) |
-| **Home screen:** the Store, folders, apps, clock, SD card, settings and a status bar (CPU, free memory, temperature, pads, Wi-Fi) | **A folder:** the Education apps |
+| ![Games folder](docs/images/games.png) | ![Education folder](docs/images/folders.png) |
+| **The Games folder** | **The Education folder** |
 | ![Store](docs/images/store.png) | ![Store, Education category](docs/images/community.png) |
-| **Store:** 91 apps by category, search, Update all, game data packs | **A category:** community apps show their author |
+| **Store:** apps by category, search, Update all, game data packs | **A category:** community apps show their author |
 | ![An app in the Store](docs/images/store_app.png) | ![Setup, apps step](docs/images/setup_apps.png) |
 | **An app's page:** launch, reinstall, open its folder or remove it | **First-start setup:** pick the groups of apps to download |
 | ![Settings](docs/images/settings.png) | ![Wi-Fi](docs/images/wifi.png) |
@@ -143,7 +147,7 @@ Store, with diagrams. GitHub shows HTML as source, so download the file and open
   (Settings → Run setup goes through it again)
 - Start an app at boot (Settings → At boot): touch and hold the screen, or press any button or key, while it says
   "Starting ..." to choose between the launcher and the app. Skipped after a crash
-- Store: the first tile. 91 apps by category with icons, descriptions and versions, search, **Update all**, free
+- Store: the first tile. 94 apps by category with icons, descriptions and versions, search, **Update all**, free
   game data packs, community apps marked with their author. Downloads are checked with SHA-256; the tile counts the
   updates waiting. Apps can hand off to another app or to their own Store page
 - Crash reports: after an app's panic or watchdog reset, the next start writes
