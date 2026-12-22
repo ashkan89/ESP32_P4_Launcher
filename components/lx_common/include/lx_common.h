@@ -13,7 +13,11 @@
  * refuses a range whose start or size is not a multiple of it (ESP_ERR_INVALID_ARG, nothing synced),
  * so every buffer the launcher syncs is aligned and sized with these. Internal SRAM's L1 line is 64,
  * which this always covers. */
+#ifdef CONFIG_CACHE_L2_CACHE_LINE_SIZE
 #define LX_CACHE_LINE        CONFIG_CACHE_L2_CACHE_LINE_SIZE
+#else                       /* ESP32-S31: no L2 cache, PSRAM is behind the L1 */
+#define LX_CACHE_LINE        CONFIG_CACHE_L1_DCACHE_LINE_SIZE
+#endif
 #define LX_CACHE_ROUND(n)    (((size_t)(n) + LX_CACHE_LINE - 1) & ~(size_t)(LX_CACHE_LINE - 1))
 
 #ifdef __cplusplus

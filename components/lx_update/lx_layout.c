@@ -19,7 +19,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_flash.h"
-#include "esp_flash_internal.h"   /* esp_flash_set_dangerous_write_protection */
+#if __has_include("esp_flash_internal.h")
+#include "esp_flash_internal.h"
+#else
+#include "esp_private/esp_flash_internal.h"      /* IDF 6 */
+#endif  /* esp_flash_set_dangerous_write_protection */
 #include "esp_heap_caps.h"
 #include "esp_image_format.h"
 #include "esp_log.h"

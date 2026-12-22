@@ -34,7 +34,9 @@
 #include "esp_vfs_fat.h"
 #include "esp_psram.h"
 #include "soc/soc.h"
+#if CONFIG_IDF_TARGET_ESP32P4
 #include "soc/cache_reg.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -217,9 +219,15 @@ static bool sys_utc_time(int64_t *seconds)
 
 static int sys_chip_rev(void)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
     esp_chip_info_t ci;
     esp_chip_info(&ci);
     return ci.revision;              /* major * 100 + minor */
+#else
+    /* ESP32-S31: "unknown", so apps run their plain C code. Its SIMD unit is on core 1 only: an app's SIMD
+     * code on core 0 would have its thread moved to core 1, next to the ones already there */
+    return -1;
+#endif
 }
 
 static void sys_random(void *buf, size_t len)
@@ -374,6 +382,7 @@ static void run_on_internal_stack(void (*fn)(void *), void *arg)
 static void code_unmap(void *p)
 {
     code_blk_t *b = p;
+    if (b->exec == b->buf) return;
     esp_cache_msync(b->exec, b->size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE |
                                       ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
     esp_mmu_unmap(b->exec);
@@ -389,6 +398,10 @@ static void code_release(code_blk_t *b)
 static void code_map(void *p)
 {
     code_blk_t *b = p;
+#if LX_PSRAM_EXEC
+    b->exec = b->buf;
+    return;
+#endif
     esp_paddr_t paddr;
     mmu_target_t target;
     b->exec = NULL;
@@ -484,6 +497,7 @@ static int mem_code_sync(void *code, size_t size)
  * to the launcher). IDF saves the autoload enable once at start-up (cache_hal.c s_cache_hal_init_ctx)
  * and puts that back after every flash / MMU operation (app start, NVS, OTA, code_alloc): the
  * snapshot is taken again after each change, or the next such operation would undo it. */
+#if CONFIG_IDF_TARGET_ESP32P4
 extern void s_cache_hal_init_ctx(void);
 #define L2AL_CTRL        (DR_REG_CACHE_BASE + 0x2b4)
 #define L2AL_ADDR(n)     (DR_REG_CACHE_BASE + 0x2b8 + 8 * (n))
@@ -535,6 +549,10 @@ static void autoload_teardown(void)
     for (int s = 1; s <= PAPP_MEM_AUTOLOAD_SLOTS; s++) autoload_set(s, 0, 0);
     ESP_LOGI(TAG, "L2 autoload off (ctrl 0x%08" PRIx32 ")", REG_READ(L2AL_CTRL));
 }
+#else       /* ESP32-S31: no L2 cache */
+static int mem_cache_autoload(int slot, const void *addr, size_t size) { return PAPP_E_UNSUPPORTED; }
+static void autoload_teardown(void) { }
+#endif
 
 static const papp_if_mem_t s_if_mem = {
     .hdr = { PAPP_IF_MEM, PAPP_IF_MEM_VER, sizeof(papp_if_mem_t) },

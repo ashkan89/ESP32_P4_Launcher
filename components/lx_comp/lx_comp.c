@@ -25,6 +25,14 @@
 
 static const char *TAG = "lx_comp";
 
+/* The S31 scans its RGB panel out of the PSRAM the PPA works in: with the default 128-byte bursts the scan-out ran dry
+ * about 200 times a second while an app drew, with 32 hardly ever, for ~20 % longer scaling */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define LX_PPA_BURST  .data_burst_length = PPA_DATA_BURST_LENGTH_32
+#else
+#define LX_PPA_BURST  .data_burst_length = PPA_DATA_BURST_LENGTH_128     /* the driver's default */
+#endif
+
 
 #define MAX_BUFFERS   2
 #define FLIP_WAIT_MS  100
@@ -68,7 +76,7 @@ static bool strip_init(void)
     if (!s_strip_done) s_strip_done = xSemaphoreCreateBinary();
     if (!s_strip_done) return false;
     if (!s_srm_strip) {
-        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1 };
+        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1, LX_PPA_BURST };
         if (ppa_register_client(&cfg, &s_srm_strip) != ESP_OK) return false;
         ppa_event_callbacks_t cbs = { .on_trans_done = strip_done_cb };
         if (ppa_client_register_event_callbacks(s_srm_strip, &cbs) != ESP_OK) {
@@ -126,7 +134,7 @@ esp_err_t lx_comp_init(void)
     s_dw = portrait ? b->display_h : b->display_w;
     s_dh = portrait ? b->display_w : b->display_h;
 
-    ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1 };
+    ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1, LX_PPA_BURST };
     esp_err_t err = ppa_register_client(&cfg, &s_srm);
     if (err != ESP_OK) return err;
     s_lock = xSemaphoreCreateMutex();
@@ -387,7 +395,7 @@ esp_err_t lx_comp_blit(lx_surface_t *s, const lx_blit_t *b)
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (s != s_surface) goto out;
     if (!s_blend) {
-        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_BLEND, .max_pending_trans_num = 1 };
+        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_BLEND, .max_pending_trans_num = 1, LX_PPA_BURST };
         err = ppa_register_client(&cfg, &s_blend);
         if (err != ESP_OK) goto out;
     }
@@ -705,7 +713,7 @@ esp_err_t lx_comp_fill(lx_surface_t *s, int x, int y, int w, int h, uint16_t col
     err = ESP_OK;
     if (w <= 0 || h <= 0) goto out;
     if (!s_fill) {
-        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_FILL, .max_pending_trans_num = 1 };
+        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_FILL, .max_pending_trans_num = 1, LX_PPA_BURST };
         err = ppa_register_client(&cfg, &s_fill);
         if (err != ESP_OK) goto out;
     }

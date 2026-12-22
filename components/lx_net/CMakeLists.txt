@@ -1,3 +1,8 @@
+if(IDF_TARGET STREQUAL "esp32s31")      # Wi-Fi in the chip: esp_wifi itself, no C6 and no esp_hosted
+    idf_component_register(SRCS "lx_net.c" "lx_native_radio.c" INCLUDE_DIRS "include"
+                           PRIV_REQUIRES bsp esp_wifi esp_netif esp_event nvs_flash lwip esp_timer)
+    return()
+endif()
 idf_component_register(SRCS "lx_net.c" "lx_c6.c" "lx_espnow.c" "lx_hosted.c" INCLUDE_DIRS "include"
                        PRIV_REQUIRES bsp esp_wifi esp_netif esp_event nvs_flash lwip esp_timer espressif__esp_hosted)
 

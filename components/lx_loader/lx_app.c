@@ -249,7 +249,7 @@ static esp_err_t resolve_imports(app_t *a, char *err, size_t err_len)
 static void app_free(app_t *a)
 {
     if (!a) return;
-    if (a->exec)  esp_mmu_unmap(a->exec);
+    if (a->exec && a->exec != a->buf)  esp_mmu_unmap(a->exec);
     if (a->test_pad) esp_mmu_unmap(a->test_pad);
     if (a->test_pad_buf) heap_caps_free(a->test_pad_buf);
     if (a->buf)   heap_caps_free(a->buf);
@@ -309,9 +309,13 @@ static esp_err_t load_image(app_t *a, image_source_t *source, char *err, size_t 
 
     /* Relocations stream from the file in fixed-size batches; they need the
      * runtime base, so map the executable alias first. */
+    esp_err_t e = ESP_OK;
+#if LX_PSRAM_EXEC
+    a->exec = a->buf;           /* the heap's own mapping is executable */
+#else
     esp_paddr_t paddr = 0;
     mmu_target_t target = MMU_TARGET_PSRAM0;
-    esp_err_t e = esp_mmu_vaddr_to_paddr(a->buf, &paddr, &target);
+    e = esp_mmu_vaddr_to_paddr(a->buf, &paddr, &target);
     if (e != ESP_OK) return fail(err, err_len, e, "vaddr_to_paddr failed");
 #if CONFIG_LX_APP_TEST_BASE_SHIFT_PAGES > 0
     /* Occupy virtual space first so the exec alias lands at a different base */
@@ -331,6 +335,7 @@ static esp_err_t load_image(app_t *a, image_source_t *source, char *err, size_t 
         a->exec = NULL;
         return fail(err, err_len, e, "esp_mmu_map(exec) failed: %s", esp_err_to_name(e));
     }
+#endif
     a->fast_exec = a->fast_sram ? a->fast_sram : (uint8_t *)a->exec + slow_total;
 
     enum { BATCH = 512 };

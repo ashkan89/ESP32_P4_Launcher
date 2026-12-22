@@ -1,0 +1,2 @@
+# Target only (idf.py reads it here). The options are launcher/sdkconfig.defaults + boards/<id>/sdkconfig.board
+CONFIG_IDF_TARGET="esp32s31"

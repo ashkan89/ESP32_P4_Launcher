@@ -662,7 +662,11 @@ static void build_home(void)
     lv_obj_set_pos(p4, 18, 6);
     lv_obj_t *name = label(s_home, &lv_font_montserrat_48, C_TEXT, "Launcher");
     lv_obj_set_pos(name, 92, 6);
+#if CONFIG_IDF_TARGET_ESP32S31
+    lv_obj_t *sub = label(s_home, &lv_font_montserrat_16, C_DIM, "ESP32-S31  Application Hub");
+#else
     lv_obj_t *sub = label(s_home, &lv_font_montserrat_16, C_DIM, "ESP32-P4  Application Hub");
+#endif
     lv_obj_set_pos(sub, 22, 62);
 
     {                                                   /* the clock opens its setup (time zone: every board) */

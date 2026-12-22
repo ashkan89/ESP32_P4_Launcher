@@ -1,3 +1,8 @@
+if(IDF_TARGET STREQUAL "esp32s31")
+    # The S31's USB controller is the host port; the serial/JTAG port can't be anything else: no HIDD, no USB SD mode
+    idf_component_register(SRCS "lx_usbd_none.c" INCLUDE_DIRS "include" REQUIRES papp_abi sdmmc)
+    return()
+endif()
 idf_component_register(SRCS "lx_usbd.c" "lx_msc.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "tusb"

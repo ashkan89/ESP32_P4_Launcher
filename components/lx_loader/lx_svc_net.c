@@ -26,10 +26,11 @@
 #include "freertos/task.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
+#include "mbedtls/version.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
-#if defined(MBEDTLS_PSA_CRYPTO_C)
+#if defined(MBEDTLS_PSA_CRYPTO_C) || MBEDTLS_VERSION_NUMBER >= 0x04000000
 #include "psa/crypto.h"
 #endif
 
@@ -378,11 +379,13 @@ static int bio_recv(void *ctx, unsigned char *b, size_t n)
     return errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET : MBEDTLS_ERR_NET_RECV_FAILED;
 }
 
+#if MBEDTLS_VERSION_NUMBER < 0x04000000      /* mbedTLS 4 (IDF 6) takes its random numbers from PSA */
 static int rng(void *p, unsigned char *b, size_t n)
 {
     esp_fill_random(b, n);
     return 0;
 }
+#endif
 
 /* Resolve, connect and (tls) handshake within one deadline */
 static struct papp_sock *open_stream(const char *host, uint16_t port, bool tls, const papp_tls_cfg_t *cfg,
@@ -411,7 +414,7 @@ static struct papp_sock *open_stream(const char *host, uint16_t port, bool tls, 
             goto fail;
         }
         s->tls = t;
-#if defined(MBEDTLS_PSA_CRYPTO_C)
+#if defined(MBEDTLS_PSA_CRYPTO_C) || MBEDTLS_VERSION_NUMBER >= 0x04000000
         psa_crypto_init();
 #endif
         mbedtls_ssl_init(&t->ssl);
@@ -419,7 +422,9 @@ static struct papp_sock *open_stream(const char *host, uint16_t port, bool tls, 
         mbedtls_x509_crt_init(&t->ca);
         int ret = mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                               MBEDTLS_SSL_PRESET_DEFAULT);
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
         mbedtls_ssl_conf_rng(&t->conf, rng, NULL);
+#endif
         if (!ret) {
             if (cfg && cfg->insecure) {
                 mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_NONE);

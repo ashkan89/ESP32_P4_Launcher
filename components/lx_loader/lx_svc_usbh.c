@@ -370,15 +370,29 @@ static int usbh_claim(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
     return r;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S31
+/* The S31 build uses the stock espressif/usb component, which can only claim a whole interface: the first
+ * endpoint asked for claims it, the others are then there already */
+static esp_err_t claim_ep(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t ep)
+{
+    return (d->claimed & (1u << intf)) ? ESP_OK : usb_host_interface_claim(s_client, d->h, intf, alt);
+}
+#else
+static esp_err_t claim_ep(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t ep)
+{
+    return usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
+}
+#endif
+
 static int usbh_claim_endpoint(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t ep)
 {
     if (!valid(d) || intf > 15 || !(ep & 0x0F)) return PAPP_E_ARG;
     if (d->gone) return PAPP_E_RESET;
     SVC_ENTER();
     xSemaphoreTake(d->lock, portMAX_DELAY);
-    esp_err_t e = usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
+    esp_err_t e = claim_ep(d, intf, alt, ep);
     if (e != ESP_OK && lx_usbdisk_lend(d->addr))
-        e = usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
+        e = claim_ep(d, intf, alt, ep);
     int r = PAPP_E_OK;
     if (e == ESP_OK) {
         d->claimed |= 1u << intf;

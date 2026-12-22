@@ -1,6 +1,13 @@
 /* Internal: service implementations exported to apps + per-app resource tracking. */
 #pragma once
 
+#include "sdkconfig.h"
+/* PSRAM can be executed at its heap address (ESP32-S31): no second mapping. One would also be unsafe there: lines
+ * still dirty under it when it is unmapped are written back to nowhere, a fatal PSRAM error */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define LX_PSRAM_EXEC 1
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

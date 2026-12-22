@@ -20,6 +20,13 @@
 #include "hal/usb_dwc_hal.h"
 #include "hal/usb_dwc_ll.h"
 #include "soc/usb_utmi_struct.h"
+
+/* The host port's DWC core: the P4's high-speed one, the S31's only one */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define USB_HOST_HW   USB_OTGHS
+#else
+#define USB_HOST_HW   USB_DWC_HS
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -73,7 +80,7 @@ static uint8_t s_utmi_fseop, s_utmi_lsie;   /* the PHY's own values, for high sp
  * the hub never answers its first request (found by NonaSuomy, PR #23). */
 static void usb_fs_only(void)
 {
-    usb_dwc_dev_t *hw = &USB_DWC_HS;
+    usb_dwc_dev_t *hw = &USB_HOST_HW;
     usb_dwc_ll_hcfg_set_fsls_supp_only(hw);
     hw->hcfg_reg.fslspclksel = 0;
     usb_dwc_hfir_reg_t hfir = { .val = hw->hfir_reg.val };
@@ -90,7 +97,7 @@ static void usb_fs_only(void)
 static void usb_hs_allowed(void)
 {
     if (!s_fs_applied) return;
-    usb_dwc_dev_t *hw = &USB_DWC_HS;
+    usb_dwc_dev_t *hw = &USB_HOST_HW;
     hw->hcfg_reg.fslssupp = 0;
     usb_dwc_hfir_reg_t hfir = { .val = hw->hfir_reg.val };
     hfir.hfirrldctrl = 0;
@@ -116,7 +123,7 @@ static void usb_port_speed_setup(void)
 static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
 {
     if (desc->bDeviceClass == USB_CLASS_HUB) {
-        if (USB_DWC_HS.hprt_reg.prtspd == 0) {
+        if (USB_HOST_HW.hprt_reg.prtspd == 0) {
             ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
                      desc->idVendor, desc->idProduct);
             s_fs_mode = true;
@@ -872,7 +879,7 @@ static void usb_lib_task(void *arg)
             if (s_cycle_port) {
                 s_cycle_port = false;
                 s_fs_since = xTaskGetTickCount();
-            } else if (s_fs_mode && !USB_DWC_HS.hprt_reg.prtconnsts &&
+            } else if (s_fs_mode && !USB_HOST_HW.hprt_reg.prtconnsts &&
                        (!s_fs_fallback_pending ||
                         xTaskGetTickCount() - s_fs_since > pdMS_TO_TICKS(5000))) {
                 s_fs_fallback_pending = false;

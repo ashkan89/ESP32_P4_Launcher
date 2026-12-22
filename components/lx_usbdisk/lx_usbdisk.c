@@ -32,6 +32,13 @@
 #include "diskio_impl.h"
 #include "esp_vfs_fat.h"
 #include "soc/usb_dwc_struct.h"
+
+/* The host port's DWC core: the P4's high-speed one, the S31's only one */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define USB_HOST_HW   USB_OTGHS
+#else
+#define USB_HOST_HW   USB_DWC_HS
+#endif
 #include "udfread.h"
 #include "blockinput.h"
 #include "default_blockinput.h"
@@ -826,7 +833,7 @@ static bool take_device(uint8_t addr)
     ESP_LOGI(TAG, "%s: %lu sectors of %lu bytes (%.1f GB), %s speed at %s", u->product,
              (unsigned long)u->blocks, (unsigned long)u->block,
              (double)u->blocks * u->block / 1e9,
-             USB_DWC_HS.hprt_reg.prtspd == 0 ? "high" : "full", u->root);
+             USB_HOST_HW.hprt_reg.prtspd == 0 ? "high" : "full", u->root);
 
     const char *err = NULL;
     BYTE pdrv = 0xFF;
@@ -1114,7 +1121,7 @@ void lx_usbdisk_info_at(unsigned index, lx_usbdisk_info_t *out)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     out->present = u->dev && !u->gone;
     out->mounted = out->present && u->mounted;
-    out->high_speed = USB_DWC_HS.hprt_reg.prtspd == 0;
+    out->high_speed = USB_HOST_HW.hprt_reg.prtspd == 0;
     if (out->mounted && !u->free_asked && esp_timer_get_time() - u->free_at > FREE_CACHE_US) {
         ev_t ev = { .type = EV_FREE, .slot = (uint8_t)index };
         u->free_asked = xQueueSend(s_q, &ev, 0) == pdTRUE;

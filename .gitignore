@@ -10,6 +10,8 @@ __pycache__/
 .vscode/
 launcher/sdkconfig.*
 !launcher/sdkconfig.defaults
+launcher_s31/sdkconfig.*
+!launcher_s31/sdkconfig.defaults
 
 # esp_hosted 3.x copy (tools/fetch_esp_hosted.py)
 /third_party/espressif__esp_hosted/

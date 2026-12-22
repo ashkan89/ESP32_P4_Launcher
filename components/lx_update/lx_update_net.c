@@ -38,7 +38,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "mbedtls/sha256.h"
+#include "lx_sha256.h"
 
 static const char *TAG = "lx_update";
 
