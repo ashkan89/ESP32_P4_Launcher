@@ -1,4 +1,5 @@
 #include "mame_layer.h"
+#include "gnutil.h"
 #include <string.h>
  #include <stdio.h>
 
@@ -48,6 +49,6 @@ void *malloc_or_die(UINT32 b) {
 	void *a=malloc(b);
 	if (a) return a;
 	printf("Not enough memory :( exiting\n");
-	exit(1);
+	ng_out_of_memory();
 	return NULL;
 }

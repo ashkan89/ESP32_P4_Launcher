@@ -14,11 +14,14 @@
  *
  * Uses a direct-mapped cache: page_num % num_slots → slot index.
  * Conflicts evict the previous occupant. Simple and O(1) lookup.
+ * The evicted page moves to one of ADPCM_SPARE slots behind the others: two samples that play at once
+ * and share a slot would else read the drive for every byte (seen with a 256 KB cache).
  */
 
 #define ADPCM_PAGE_SHIFT  12        /* 4 KB pages */
 #define ADPCM_PAGE_SIZE   (1 << ADPCM_PAGE_SHIFT)
 #define ADPCM_PAGE_MASK   (ADPCM_PAGE_SIZE - 1)
+#define ADPCM_SPARE       8
 
 typedef struct adpcm_cache {
     uint8_t  *data;         /* Cache buffer in PSRAM */
@@ -27,6 +30,7 @@ typedef struct adpcm_cache {
     FILE     *file;         /* Backing file on SD card */
     uint32_t  file_size;    /* Total ROM size */
     int       active;       /* 1 = cache is active, 0 = direct PSRAM pointer */
+    uint32_t  spare_pos;    /* the spare slot to use next */
     int       alias;        /* 1 = another cache's data, tags and file (ADPCM-B on A's samples): not freed here */
 } adpcm_cache_t;
 
@@ -54,9 +58,6 @@ static inline uint8_t adpcm_cache_read(adpcm_cache_t *c, uint32_t addr) {
         return c->data[slot * ADPCM_PAGE_SIZE + page_off];
     }
     /* Cache miss — load from SD */
-#ifdef ESP32_PLATFORM
-    g_perf.adpcm_misses++;
-#endif
     return adpcm_cache_miss(c, addr, page_num, slot);
 }
 

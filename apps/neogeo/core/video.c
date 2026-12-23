@@ -210,6 +210,18 @@ void free_sprite_cache(void) {
 /* Shared eviction position for sprite cache (used by get_cached_sprite_ptr and prefetch) */
 static int spr_cache_evict_pos = 0;
 
+/* A small cache (ESP32-S31) can't hold every sprite of a busy screen: this many reads a frame outside the
+ * prefetch, then such tiles are left out of that frame, else it takes seconds */
+#define SMALL_CACHE_SLOTS  1024
+#define SMALL_CACHE_READS  32
+static int spr_reads_left;
+
+static inline int sprite_ready(Uint32 tileno) {
+	GFX_CACHE *gcache = &memory.vid.spr_cache;
+	if (gcache->ptr[tileno / (gcache->slot_size >> 7)] || gcache->max_slot >= SMALL_CACHE_SLOTS) return 1;
+	return spr_reads_left-- > 0;
+}
+
 Uint8 *get_cached_sprite_ptr(Uint32 tileno) {
 	GFX_CACHE *gcache = &memory.vid.spr_cache;
 	static int read_errors = 0;
@@ -483,7 +495,7 @@ static void prefetch_sprite_banks(void) {
 	 * We parse the sprite strip table (same as draw_screen) but only
 	 * check cache status — no rendering. */
 	int missing[384];  /* max unique banks in a single frame */
-	int nmiss = 0;
+	int nmiss = 0, nhit = 0;
 
 	/* Bitset to avoid duplicate bank entries */
 	uint32_t seen[(total_banks + 31) >> 5];
@@ -545,6 +557,7 @@ static void prefetch_sprite_banks(void) {
 				int bit2 = bank & 31;
 				if (!(seen[word2] & (1u << bit2))) {
 					g_perf.spr_hits++;
+					nhit++;
 					seen[word2] |= (1u << bit2);
 				}
 				continue;
@@ -565,6 +578,10 @@ static void prefetch_sprite_banks(void) {
 		g_perf.spr_prefetch_us += esp_timer_get_time() - t_prefetch_start;
 		return;
 	}
+
+	/* Not more than fits beside what this frame already has in the cache */
+	if (gcache->max_slot < SMALL_CACHE_SLOTS && nmiss > gcache->max_slot - nhit)
+		nmiss = gcache->max_slot > nhit ? gcache->max_slot - nhit : 0;
 
 	/* Sort missing banks by LBA sector for sequential SD access */
 	for (int i = 1; i < nmiss; i++) {
@@ -594,20 +611,26 @@ static void prefetch_sprite_banks(void) {
 				break;
 		}
 
-		/* Load the run */
+		if (run_len > gcache->bounce_banks) run_len = gcache->bounce_banks;
+
+		/* Load the run: one read, as many banks as the bounce buffer holds */
+		int64_t t_sd_s = esp_timer_get_time();
+		DRESULT dres = disk_read(gcache->pdrv, gcache->bounce_buf,
+		                         gcache->sector_map[missing[run_start]], run_len * spb);
+		g_perf.spr_sd_us += esp_timer_get_time() - t_sd_s;
 		for (int k = 0; k < run_len; k++) {
 			int bank = missing[run_start + k];
-			int a = spr_cache_evict_pos++;
-			if (spr_cache_evict_pos >= gcache->max_slot) spr_cache_evict_pos = 0;
+			int a;
+			for (int tries = 0; ; tries++) {        /* the next slot this frame doesn't use */
+				a = spr_cache_evict_pos++;
+				if (spr_cache_evict_pos >= gcache->max_slot) spr_cache_evict_pos = 0;
+				int u = gcache->usage[a];
+				if (u == -1 || tries >= gcache->max_slot || !(seen[u >> 5] & (1u << (u & 31)))) break;
+			}
 
 			Uint8 *dest = gcache->data + a * gcache->slot_size;
-
-			int64_t t_sd_s = esp_timer_get_time();
-			DRESULT dres = disk_read(gcache->pdrv, gcache->bounce_buf,
-			                         gcache->sector_map[bank], spb);
-			g_perf.spr_sd_us += esp_timer_get_time() - t_sd_s;
 			if (dres == RES_OK) {
-				memcpy(dest, gcache->bounce_buf, gcache->slot_size);
+				memcpy(dest, gcache->bounce_buf + k * gcache->slot_size, gcache->slot_size);
 			} else {
 				memset(dest, 0, gcache->slot_size);
 			}
@@ -635,6 +658,7 @@ void draw_screen(void) {
 	//    int drawtrans=0;
 
 #ifdef ESP32_PLATFORM
+	spr_reads_left = SMALL_CACHE_READS;
 	/* Pre-fetch all sprite banks from SD card before rendering.
 	 * This separates I/O from rendering for better L2 cache behavior
 	 * and batches consecutive sector reads. */
@@ -800,7 +824,8 @@ void draw_screen(void) {
 				unsigned int orig_tileno = tileno;
 
 				penusage = PEN_USAGE(tileno);
-				if (memory.vid.spr_cache.data) {
+				if (penusage != TILE_INVISIBLE && memory.vid.spr_cache.data) {    /* a blank tile needs no read */
+					if (!sprite_ready(tileno)) { sy += yskip; continue; }
 					memory.rom.tiles.p = get_cached_sprite_ptr(tileno);
 					tileno = (tileno & ((memory.vid.spr_cache.slot_size >> 7) - 1));
 				}
@@ -931,6 +956,10 @@ void draw_screen_scanline(int start_line, int end_line, int refresh) {
 	Uint8 *zoomy_rom;
 	Uint8 penusage;
 
+	static int frame_start = 1;            /* refresh = the frame's last part */
+	if (frame_start) spr_reads_left = SMALL_CACHE_READS;
+	frame_start = refresh;
+
 	if (start_line > 255) start_line = 255;
 	if (end_line > 255) end_line = 255;
 
@@ -1049,7 +1078,9 @@ void draw_screen_scanline(int start_line, int end_line, int refresh) {
 			if (tileatr & 0x02) yoffs ^= 0x0f; /* flip y */
 
 			penusage = PEN_USAGE(tileno);
-			if (memory.vid.spr_cache.data) {
+			if (penusage != TILE_INVISIBLE && memory.vid.spr_cache.data && !sprite_ready(tileno))
+				penusage = TILE_INVISIBLE;
+			if (penusage != TILE_INVISIBLE && memory.vid.spr_cache.data) {
 				memory.rom.tiles.p = get_cached_sprite_ptr(tileno);
 				tileno = (tileno & ((memory.vid.spr_cache.slot_size >> 7) - 1));
 			}

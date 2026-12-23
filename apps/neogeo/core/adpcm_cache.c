@@ -8,17 +8,17 @@ int adpcm_cache_init(adpcm_cache_t *c, FILE *file, uint32_t file_size, uint32_t 
     c->num_slots = cache_bytes / ADPCM_PAGE_SIZE;
     if (c->num_slots < 16) return -1;
 
-    c->data = malloc(c->num_slots * ADPCM_PAGE_SIZE);
+    c->data = malloc((c->num_slots + ADPCM_SPARE) * ADPCM_PAGE_SIZE);
     if (!c->data) return -1;
 
-    c->slot_tag = malloc(c->num_slots * sizeof(int));
+    c->slot_tag = malloc((c->num_slots + ADPCM_SPARE) * sizeof(int));
     if (!c->slot_tag) {
         free(c->data);
         c->data = NULL;
         return -1;
     }
 
-    for (uint32_t i = 0; i < c->num_slots; i++)
+    for (uint32_t i = 0; i < c->num_slots + ADPCM_SPARE; i++)
         c->slot_tag[i] = -1;
 
     c->file = file;
@@ -44,6 +44,19 @@ void adpcm_cache_free(adpcm_cache_t *c) {
 uint8_t adpcm_cache_miss(adpcm_cache_t *c, uint32_t addr, uint32_t page_num, uint32_t slot) {
     uint32_t page_off = addr & ADPCM_PAGE_MASK;
     uint32_t file_offset = page_num << ADPCM_PAGE_SHIFT;
+
+    for (uint32_t i = c->num_slots; i < c->num_slots + ADPCM_SPARE; i++)
+        if (c->slot_tag[i] == (int)page_num) return c->data[i * ADPCM_PAGE_SIZE + page_off];
+
+    if (c->slot_tag[slot] != -1) {              /* keep the page that was here */
+        uint32_t sp = c->num_slots + c->spare_pos;
+        c->spare_pos = (c->spare_pos + 1) % ADPCM_SPARE;
+        memcpy(c->data + sp * ADPCM_PAGE_SIZE, c->data + slot * ADPCM_PAGE_SIZE, ADPCM_PAGE_SIZE);
+        c->slot_tag[sp] = c->slot_tag[slot];
+    }
+#ifdef ESP32_PLATFORM
+    g_perf.adpcm_misses++;
+#endif
 
     /* Read page from SD */
     uint32_t read_size = ADPCM_PAGE_SIZE;

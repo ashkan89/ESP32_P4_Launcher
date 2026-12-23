@@ -21,6 +21,8 @@
 #include "video.h"
 #include "screen.h"
 #include "conf.h"
+#include "gnutil.h"
+#include "papp/papp.h"
 
 static const char *TAG = "neogeo_run";
 
@@ -102,7 +104,8 @@ void neogeo_run(const char *rom_path)
     gn_loading_info("Initializing...");
 
     if (init_game(game_name) != 1) { /* GN_TRUE = 1 */
-        ESP_LOGE(TAG, "init_game failed for %s", game_name);
+        ESP_LOGE(TAG, "init_game failed for %s: %s", game_name, gn_error_msg());
+        papp_ui_message("Neo Geo", gn_error_msg()[0] ? gn_error_msg() : "This game could not be loaded.");
         goto cleanup;
     }
 

@@ -153,7 +153,7 @@ Uint32 how_many_slot(char *game) {
 	FILE *f;
 //    char *st_name_len;
 #ifdef EMBEDDED_FS
-	char *gngeo_dir=ROOTPATH"save/";
+	const char *gngeo_dir=ng_save_dir();
 #else
 	char *gngeo_dir=get_gngeo_dir();
 #endif
@@ -174,7 +174,7 @@ static gzFile open_state(char *game,int slot,int mode) {
 	char *st_name;
 //    char *st_name_len;
 #ifdef EMBEDDED_FS
-	char *gngeo_dir=ROOTPATH"save/";
+	const char *gngeo_dir=ng_save_dir();
 #else
 	char *gngeo_dir=get_gngeo_dir();
 #endif

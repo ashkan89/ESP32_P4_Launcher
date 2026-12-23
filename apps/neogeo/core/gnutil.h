@@ -12,6 +12,11 @@ char *my_fgets(char *s, int size, FILE *stream);
 char *file_basename(char *filename);
 int check_dir(char *dir_name);
 void gn_set_error_msg(char *fmt,...);
+const char *gn_error_msg(void);          /* the last gn_set_error_msg(), "" when none */
+/* PAPP: where the files are (esp32_platform.c): with a USB drive and no SD card, on the drive */
+const char *ng_rom_dir(void);            /* the game's folder, with a / at the end */
+const char *ng_save_dir(void);           /* ".../save/" */
+void ng_out_of_memory(void);             /* tells the user and ends the app */
 void gn_strncat_dir(char *basedir,char *dir,size_t n);
 
 #if defined (__AMIGA__)

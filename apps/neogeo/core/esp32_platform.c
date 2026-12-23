@@ -25,6 +25,8 @@
 #include "roms.h"
 #include "debug.h"
 #include "frame_skip.h"
+#include "gnutil.h"
+#include "papp/papp.h"
 
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -824,16 +826,19 @@ static bool neo_save(void)
     memcpy(state_img_pixels, other_fb, 304 * 224 * 2);
     /* Ensure save directory exists */
     struct stat st;
-    if (stat(ROOTPATH "save", &st) == -1)
-        mkdir(ROOTPATH "save", 0777);
+    char dir[280];
+    snprintf(dir, sizeof(dir), "%s", ng_save_dir());
+    dir[strlen(dir) - 1] = 0;                 /* stat and mkdir take no / at the end */
+    if (stat(dir, &st) == -1)
+        mkdir(dir, 0777);
     return save_state(conf.game, 0) == 1;
 }
 
 /* Removes slot 0, the file save_state / load_state use */
 static bool neo_delete_save(void)
 {
-    char path[256];
-    snprintf(path, sizeof(path), ROOTPATH "save/%s.%03d", conf.game, 0);
+    char path[300];
+    snprintf(path, sizeof(path), "%s%s.%03d", ng_save_dir(), conf.game, 0);
     return remove(path) == 0;
 }
 
@@ -1149,7 +1154,26 @@ void init_rgb2yuv_table(void) {
 /* ──────────────────────────────────────────────────────
  * ESP32-specific: set ROM path for conf system
  * ────────────────────────────────────────────────────── */
+static char s_rom_dir[260] = "/sd/roms/neogeo/", s_save_dir[270] = "/sd/roms/neogeo/save/";
+const char *ng_rom_dir(void)  { return s_rom_dir; }
+const char *ng_save_dir(void) { return s_save_dir; }
+
+void ng_out_of_memory(void) {
+    papp_ui_message("Neo Geo", "This game needs more memory than this board has.");
+    exit(1);
+}
+
+/* path = the game's folder. The saves stay in /sd/roms/neogeo when the card has that folder (where they
+ * always were), else they go beside the game. The emulator's data file: beside the game, else on the card. */
 void esp32_set_rompath(const char *path) {
+    struct stat st;
+    snprintf(s_rom_dir, sizeof(s_rom_dir), "%s/", path);
+    snprintf(s_save_dir, sizeof(s_save_dir), "%ssave/", stat("/sd/roms/neogeo", &st) == 0 ? "/sd/roms/neogeo/" : s_rom_dir);
+    char data[300];
+    snprintf(data, sizeof(data), "%sgngeo_data.zip", s_rom_dir);
+    if (stat(data, &st) == 0) {
+        strncpy(cf_datafile.data.dt_str.str, data, CF_MAXSTRLEN - 1);
+    }
     strncpy(cf_rompath.data.dt_str.str, path, CF_MAXSTRLEN - 1);
     strncpy(cf_biospath.data.dt_str.str, path, CF_MAXSTRLEN - 1);
 }

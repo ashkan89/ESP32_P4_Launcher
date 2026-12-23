@@ -547,7 +547,7 @@ static void neogeo_gfx_decrypt(running_machine *machine, int extra_xor)
 
 	rom_size = memory_region_length(machine, "sprites");
 
-	buf = (UINT8 *)malloc(rom_size);
+	buf = (UINT8 *)malloc_or_die(rom_size);
 	if (!buf) {
 		printf("GFX decrypt skipped (cannot allocate %d MB temp buffer)\n", rom_size / (1024*1024));
 		return;
@@ -977,7 +977,7 @@ void neogeo_cmc50_m1_decrypt(running_machine *machine)
 		return;
 	}
 
-	UINT8* buffer = (UINT8 *)malloc(rom_size);
+	UINT8* buffer = (UINT8 *)malloc_or_die(rom_size);
 	if (!buffer) {
 		printf("CMC50 M1 decrypt skipped (cannot allocate %d KB temp buffer)\n", (int)(rom_size / 1024));
 		return;
@@ -1148,7 +1148,7 @@ void garou_decrypt_68k(running_machine *machine)
 
 	/* swap address lines for the banked part */
 	rom = (UINT16 *)(memory_region(machine, "maincpu") + 0x100000);
-	UINT16 *buffer2 = malloc(0x8000);
+	UINT16 *buffer2 = malloc_or_die(0x8000);
 	for (i = 0;i < 0x800000/2;i+=0x8000/2)
 	{
 		memcpy(buffer2,&rom[i],0x8000);
@@ -1183,7 +1183,7 @@ void garouo_decrypt_68k(running_machine *machine)
 
 	/* swap address lines for the banked part */
 	rom = (UINT16 *)(memory_region(machine, "maincpu") + 0x100000);
-	UINT16 *buffer3 = malloc(0x8000);
+	UINT16 *buffer3 = malloc_or_die(0x8000);
 	for (i = 0;i < 0x800000/2;i+=0x8000/2)
 	{
 		memcpy(buffer3,&rom[i],0x8000);
@@ -1218,7 +1218,7 @@ void mslug3_decrypt_68k(running_machine *machine)
 
 	/* swap address lines for the banked part */
 	rom = (UINT16 *)(memory_region(machine, "maincpu") + 0x100000);
-	UINT16 *buffer = malloc(0x10000);
+	UINT16 *buffer = malloc_or_die(0x10000);
 	for (i = 0;i < 0x800000/2;i+=0x10000/2)
 	{
 		memcpy(buffer,&rom[i],0x10000);
@@ -1270,7 +1270,7 @@ void kof2002_decrypt_68k(running_machine *machine)
 	int i;
 	static const int sec[]={0x100000,0x280000,0x300000,0x180000,0x000000,0x380000,0x200000,0x080000};
 	UINT8 *src = memory_region(machine, "maincpu")+0x100000;
-	UINT8 *dst = (UINT8 *)malloc(0x400000);
+	UINT8 *dst = (UINT8 *)malloc_or_die(0x400000);
 	if (!dst) {
 		printf("kof2002_decrypt_68k skipped (cannot allocate 4MB temp buffer)\n");
 		return;
@@ -1340,7 +1340,7 @@ void mslug5_decrypt_68k(running_machine *machine)
 	int ofst;
 	int rom_size = 0x800000;
 	UINT8 *rom = memory_region( machine, "maincpu" );
-	UINT8 *buf = (UINT8 *)malloc(rom_size);
+	UINT8 *buf = (UINT8 *)malloc_or_die(rom_size);
 	if (!buf) {
 		printf("mslug5_decrypt_68k skipped (cannot allocate %d MB temp buffer)\n", rom_size / (1024*1024));
 		return;

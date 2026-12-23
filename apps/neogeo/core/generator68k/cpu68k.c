@@ -57,7 +57,8 @@ t_ipclist *ipclist[LEN_IPCLISTTABLE];
  * heap fragmentation, and scattered PSRAM accesses.
  * ──────────────────────────────────────────────────────────────────── */
 #define IPC_POOL_MAX   (3584 * 1024)  /* 3.5 MB — ideal size */
-#define IPC_POOL_MIN   (1024 * 1024)  /* 1 MB — minimum usable */
+#define IPC_POOL_MIN   (512 * 1024)   /* minimum usable */
+void ng_out_of_memory(void);           /* esp32_platform.c: tells the user and exits */
 static uint8 *ipc_pool      = NULL;   /* base of the pool                */
 static uint32 ipc_pool_used = 0;      /* bump pointer (bytes used so far) */
 static uint32 ipc_pool_size = 0;      /* actual allocated size            */
@@ -393,18 +394,17 @@ t_ipclist *cpu68k_makeipclist(uint32 pc)
     uint32 try_size = IPC_POOL_MAX;
     ipc_pool = heap_caps_malloc(try_size, MALLOC_CAP_SPIRAM);
     if (ipc_pool == NULL) {
-      try_size = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-      if (try_size > IPC_POOL_MAX) try_size = IPC_POOL_MAX;
-      /* Leave a small margin for other allocations */
-      if (try_size > 64 * 1024) try_size -= 64 * 1024;
-      if (try_size < IPC_POOL_MIN) {
-        printf("FATAL: not enough PSRAM for IPC pool (largest=%u, min=%d)\n", try_size, IPC_POOL_MIN);
-        exit(1);
+      /* Less memory (ESP32-S31), or none in one piece: the largest size that leaves some for what is
+       * allocated later (sound and video start on the first frame) */
+      for (try_size = IPC_POOL_MAX - 256 * 1024; try_size >= IPC_POOL_MIN; try_size -= 256 * 1024) {
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < try_size + 384 * 1024) continue;
+        ipc_pool = heap_caps_malloc(try_size, MALLOC_CAP_SPIRAM);
+        if (ipc_pool) break;
       }
-      ipc_pool = heap_caps_malloc(try_size, MALLOC_CAP_SPIRAM);
       if (ipc_pool == NULL) {
-        printf("FATAL: cannot allocate IPC pool (%u bytes)\n", try_size);
-        exit(1);
+        printf("FATAL: not enough PSRAM for IPC pool (free=%u, min=%d)\n",
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), IPC_POOL_MIN);
+        ng_out_of_memory();
       }
     }
     ipc_pool_size = try_size;
@@ -512,6 +512,9 @@ t_ipclist *cpu68k_makeipclist(uint32 pc)
     }
     ipc--;
   }
+  /* PAPP: the list is the pool's last allocation: give back the room it didn't use (it starts with 64
+   * entries, most blocks have a few), so the pool holds several times as much code between flushes */
+  ipc_pool_used = (uint32)((uint8 *)(((t_ipc *) (list + 1)) + instrs) - ipc_pool) + 8;     /* + the end mark */
   /* fprintf("Cached %08X to %08X\n", list->pc, pc-((iib->wordlen)<<1)); */
   return list;
 }

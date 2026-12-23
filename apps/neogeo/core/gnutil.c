@@ -67,8 +67,7 @@ int check_dir(char *dir_name) {
 #ifdef EMBEDDED_FS
 
 char *get_gngeo_dir(void) {
-    static char *filename = ROOTPATH"";
-    return filename;
+    return (char *)ng_rom_dir();
 }
 #else
 
@@ -93,6 +92,8 @@ char *get_gngeo_dir(void) {
     return filename;
 }
 #endif
+
+const char *gn_error_msg(void) { return gnerror; }
 
 void gn_set_error_msg(char *fmt,...) {
 	va_list pvar;

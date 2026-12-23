@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -562,7 +563,7 @@ int init_mslug5(GAME_ROMS *r) {
 	 * and 2 bytes from p2 half. */
 	if (rom_size == 0x800000) {
 		int half = rom_size / 2; /* 0x400000 */
-		Uint8 *buf = (Uint8 *)malloc(rom_size);
+		Uint8 *buf = (Uint8 *)malloc_or_die(rom_size);
 		if (buf) {
 			memcpy(buf, p, rom_size);
 			printf("MSLUG5: Interleaving P-ROMs (load32_word_swap)\n");
@@ -1021,10 +1022,19 @@ static void free_region(ROM_REGION *r) {
 #define SPRITE_CACHE_BUDGET   (12 * 1024 * 1024)
 #define SPRITE_BANK_SIZE      4096
 #define ADPCM_CACHE_BUDGET    (4 * 1024 * 1024)
+#define CACHE_PIECE           (64 * 1024)   /* read and written at once when the cache files are made */
 #define CUSAGE_MAGIC          0x43553039  /* "CU09" — unbuffered I/O for read-modify-write */
 
 /* Minimum free PSRAM to keep after all allocations (headroom for stacks, etc.) */
 #define PSRAM_HEADROOM        (2 * 1024 * 1024)
+
+/* A board with 16 MB of PSRAM (ESP32-S31: ~10 MB free for the app) gets smaller caches; the 68K
+ * core's pool (up to 3.5 MB, 512 KB at least) comes after them. */
+#define SMALL_PSRAM           (16 * 1024 * 1024)
+#define SMALL_HEADROOM        (1984 * 1024)
+#define SMALL_SPRITE_CACHE    (4 * 1024 * 1024)
+#define SMALL_ADPCM_CACHE     (256 * 1024)
+static int small_psram = 0;
 
 static int streaming_tiles = 0;   /* 1 if sprite tiles are streamed from SD */
 static int streaming_adpcma = 0;  /* 1 if ADPCM-A is streamed from SD */
@@ -1034,12 +1044,45 @@ static FILE *stream_adpcma_file = NULL;
 static FILE *stream_adpcmb_file = NULL;
 
 static void get_cache_path(const char *name, const char *ext, char *out, int maxlen) {
-	snprintf(out, maxlen, "%s%s/%s.%s", ROOTPATH, name, name, ext);
+	/* The game's own cache folder if there is one, else the one beside the saves */
+	struct stat st;
+	snprintf(out, maxlen, "%s%s", ng_rom_dir(), name);
+	if (stat(out, &st) == 0) {
+		snprintf(out, maxlen, "%s%s/%s.%s", ng_rom_dir(), name, name, ext);
+		return;
+	}
+	int base = (int)strlen(ng_save_dir()) - 5;       /* without "save/" */
+	snprintf(out, maxlen, "%.*s%s/%s.%s", base, ng_save_dir(), name, name, ext);
 }
 
 static int cache_file_exists(const char *path) {
 	struct stat st;
 	return (stat(path, &st) == 0 && st.st_size > 0);
+}
+
+/* Reads or writes a piece of a cache file past stdio, which cuts it up into small ones */
+static int64_t s_io_us;
+static int file_at(FILE *f, Uint32 pos, Uint8 *buf, Uint32 len, int wr) {
+	int64_t t0 = esp_timer_get_time();
+	int fd = fileno(f), n = 0, done = 0;
+	if (lseek(fd, pos, SEEK_SET) >= 0) {
+		while ((Uint32)done < len && (n = wr ? write(fd, buf + done, len - done) : read(fd, buf + done, len - done)) > 0) done += n;
+	}
+	s_io_us += esp_timer_get_time() - t0;
+	return done;
+}
+
+/* A sample file gets its name when it is complete: one from an interrupted load was taken for a good one */
+static FILE *open_part(const char *path) {
+	char part[140];
+	snprintf(part, sizeof(part), "%s.part", path);
+	return fopen(part, "w+b");
+}
+
+static void part_done(const char *path) {
+	char part[140];
+	snprintf(part, sizeof(part), "%s.part", path);
+	rename(part, path);
 }
 
 /* Check that a .cusage file has the correct magic header */
@@ -1059,8 +1102,16 @@ static int read_counter;  /* Moved here so write_data_*_to_file can use it */
  * Uses read-modify-write with a 8KB file buffer for each 4KB of input. */
 static int write_data_i_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size, Uint32 total_size) {
 	Uint32 s = 4096;   /* input chunk size */
-	Uint8 *inbuf = malloc(s);
-	Uint8 *filebuf = malloc(s * 2);  /* output covers 2x the input (stride 2) */
+	Uint8 *inbuf, *filebuf;
+	/* Large pieces from cache-line aligned buffers: a piece is one read and one write on the drive (4 KB
+	 * ones took a minute for 2 MB of sprites on a USB drive) */
+	for (s = CACHE_PIECE; ; s /= 2) {
+		inbuf = malloc(s);
+		filebuf = heap_caps_aligned_alloc(128, s * 2, MALLOC_CAP_SPIRAM);  /* covers 2x the input (stride 2) */
+		if ((inbuf && filebuf) || s <= 4096) break;
+		free(inbuf);
+		free(filebuf);
+	}
 	if (!inbuf || !filebuf) {
 		free(inbuf); free(filebuf);
 		return -1;
@@ -1088,8 +1139,7 @@ static int write_data_i_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size, 
 			out_len = total_size - out_start;
 
 		/* Read existing file contents (contains the other interleave half or zeros) */
-		fseek(out, out_start, SEEK_SET);
-		fread(filebuf, 1, out_len, out);
+		file_at(out, out_start, filebuf, out_len, 0);
 
 		/* Scatter input bytes at correct interleave offsets */
 		for (Uint32 i = 0; i < c && (i * 2 + odd) < out_len; i++) {
@@ -1097,8 +1147,7 @@ static int write_data_i_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size, 
 		}
 
 		/* Write back the merged buffer */
-		fseek(out, out_start, SEEK_SET);
-		fwrite(filebuf, 1, out_len, out);
+		file_at(out, out_start, filebuf, out_len, 1);
 
 		dest += c * 2;
 		size -= c;
@@ -1117,17 +1166,17 @@ static int write_data_i_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size, 
 /* Write sequential data from ZIP to a file (same as read_data_p but to file) */
 static int write_data_p_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size) {
 	Uint8 *buf;
-	Uint32 s = 4096, c;
-	buf = malloc(s);
+	Uint32 s = CACHE_PIECE, c;
+	while (!(buf = heap_caps_aligned_alloc(128, s, MALLOC_CAP_SPIRAM)) && s > 4096) s /= 2;
 	if (!buf) return -1;
 
-	fseek(out, dest, SEEK_SET);
 	while (size) {
 		c = size;
 		if (c > s) c = s;
 		c = gn_unzip_fread(gz, buf, c);
 		if (c == 0) break;
-		fwrite(buf, 1, c, out);
+		file_at(out, dest, buf, c, 1);
+		dest += c;
 		size -= c;
 		read_counter += c;
 		gn_update_pbar(read_counter);
@@ -1140,8 +1189,10 @@ static int write_data_p_to_file(ZFILE *gz, FILE *out, Uint32 dest, Uint32 size) 
  * Also builds spr_usage table in memory. */
 static void convert_tiles_in_file(FILE *f, Uint32 total_size, GAME_ROMS *r) {
 	Uint32 nb_tiles = total_size >> 7;
-	Uint32 bank_tiles = SPRITE_BANK_SIZE >> 7;  /* tiles per bank */
-	Uint8 *bank_buf = malloc(SPRITE_BANK_SIZE);
+	Uint32 piece = CACHE_PIECE * 2;
+	Uint8 *bank_buf;
+	while (!(bank_buf = heap_caps_aligned_alloc(128, piece, MALLOC_CAP_SPIRAM)) && piece > SPRITE_BANK_SIZE) piece /= 2;
+	Uint32 bank_tiles = piece >> 7;  /* tiles per piece */
 	if (!bank_buf) return;
 
 	/* Allocate spr_usage in PSRAM (small: nb_tiles/16 * 4 bytes) */
@@ -1157,8 +1208,7 @@ static void convert_tiles_in_file(FILE *f, Uint32 total_size, GAME_ROMS *r) {
 		Uint32 chunk_bytes = chunk_tiles << 7;
 
 		/* Read raw bank from file */
-		fseek(f, (long)tile << 7, SEEK_SET);
-		fread(bank_buf, 1, chunk_bytes, f);
+		file_at(f, tile << 7, bank_buf, chunk_bytes, 0);
 
 		/* Convert each tile in the bank (in-place in bank_buf) */
 		for (Uint32 t = 0; t < chunk_tiles; t++) {
@@ -1168,8 +1218,7 @@ static void convert_tiles_in_file(FILE *f, Uint32 total_size, GAME_ROMS *r) {
 		}
 
 		/* Write converted bank back to file */
-		fseek(f, (long)tile << 7, SEEK_SET);
-		fwrite(bank_buf, 1, chunk_bytes, f);
+		file_at(f, tile << 7, bank_buf, chunk_bytes, 1);
 	}
 	fflush(f);
 	free(bank_buf);
@@ -1235,21 +1284,30 @@ static int setup_sprite_streaming(const char *ctile_path, Uint32 tile_size) {
 	Uint32 free_now = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
 	/* PAPP: + the 3.5 MB 68K IPC pool, allocated later (the launcher keeps more PSRAM) */
 	Uint32 reserve = (streaming_adpcma ? ADPCM_CACHE_BUDGET : 0) + (3 * 1024 * 1024) + (3584 * 1024);
+	if (small_psram) reserve = (streaming_adpcma + streaming_adpcmb) * SMALL_ADPCM_CACHE + SMALL_HEADROOM;
 	Uint32 max_sprite_cache = (free_now > reserve) ? (free_now - reserve) : (2 * 1024 * 1024);
+	if (small_psram && max_sprite_cache < 512 * 1024) max_sprite_cache = 512 * 1024;
 
 	/* Try cache sizes from large to small, limited by max_sprite_cache */
-	Uint32 cache_sizes[] = { 12, 8, 6, 4, 2, 0 };
+	static const Uint32 cache_sizes[] = { 12288, 8192, 6144, 4096, 3072, 2560, 2048, 1536, 1024, 512, 0 };   /* KB */
 	for (int i = 0; cache_sizes[i] != 0; i++) {
-		Uint32 cache_bytes = cache_sizes[i] * 1024 * 1024;
+		Uint32 cache_bytes = cache_sizes[i] * 1024;
 		if (cache_bytes > max_sprite_cache)
 			continue;  /* skip sizes that would starve other allocations */
 		if (init_sprite_cache(cache_bytes, SPRITE_BANK_SIZE) == GN_TRUE) {
-			printf("Sprite streaming: %u MB cache, %u tiles, bank=%d\n",
+			printf("Sprite streaming: %u KB cache, %u tiles, bank=%d\n",
 				   cache_sizes[i], memory.nb_of_tiles, SPRITE_BANK_SIZE);
 			/* DMA bounce buffer for SDMMC reads.
 			 * Try internal RAM first (4-byte align is enough for non-cached SRAM),
 			 * fall back to PSRAM (64-byte cache-line align for DMA coherency). */
-			gcache->bounce_buf = heap_caps_aligned_alloc(4, SPRITE_BANK_SIZE,
+			gcache->bounce_banks = 1;
+			gcache->bounce_buf = NULL;
+			if (small_psram) {      /* many misses, little internal RAM: neighbours in one read, through PSRAM */
+				gcache->bounce_buf = heap_caps_aligned_alloc(128, 8 * SPRITE_BANK_SIZE, MALLOC_CAP_SPIRAM);
+				if (gcache->bounce_buf) gcache->bounce_banks = 8;
+			}
+			if (!gcache->bounce_buf)
+				gcache->bounce_buf = heap_caps_aligned_alloc(4, SPRITE_BANK_SIZE,
 														 MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
 			if (!gcache->bounce_buf)
 				gcache->bounce_buf = heap_caps_aligned_alloc(64, SPRITE_BANK_SIZE,
@@ -1282,11 +1340,12 @@ static int setup_adpcm_streaming(adpcm_cache_t *cache, const char *vrom_path,
 	}
 
 	/* Try cache sizes from large to small */
-	Uint32 cache_sizes[] = { 4, 2, 1, 0 };
+	static const Uint32 cache_sizes[] = { 4096, 2048, 1024, 512, 256, 0 };   /* KB */
 	for (int i = 0; cache_sizes[i] != 0; i++) {
-		Uint32 cache_bytes = cache_sizes[i] * 1024 * 1024;
+		Uint32 cache_bytes = cache_sizes[i] * 1024;
+		if (small_psram && cache_bytes > SMALL_ADPCM_CACHE) continue;
 		if (adpcm_cache_init(cache, f, vrom_size, cache_bytes) == 0) {
-			printf("ADPCM streaming: %u MB cache (ROM: %u MB)\n",
+			printf("ADPCM streaming: %u KB cache (ROM: %u MB)\n",
 				   cache_sizes[i], vrom_size / (1024 * 1024));
 			/* Set region size but p = NULL (data on SD) */
 			region->size = vrom_size;
@@ -1812,6 +1871,17 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 	allocate_region(&r->gfix_usage, r->game_sfix.size >> 5,
 			REGION_GAME_FIX_USAGE);
 
+	/* What comes after these takes 1.8 MB at least: BIOS, 68K pool, sprite and sample caches. Better said
+	 * now than after 10 s of loading */
+	if (!r->cpu_m68k.p || !r->cpu_z80.p || (drv->romsize[REGION_FIXED_LAYER_CARTRIDGE] && !r->game_sfix.p) ||
+	    heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1800 * 1024) {
+		free(drv);
+		gn_close_zip(gz);
+		if (gzp) gn_close_zip(gzp);
+		gn_set_error_msg("This game needs more memory than this board has.");
+		return GN_FALSE;
+	}
+
 	/* Determine if tiles and ADPCM need streaming (too large for PSRAM) */
 	Uint32 tiles_size = drv->romsize[REGION_SPRITES];
 	Uint32 adpcma_size = conf.sound ? drv->romsize[REGION_AUDIO_DATA_1] : 0;
@@ -1825,7 +1895,9 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		decrypt_overhead = tiles_size;
 
 	/* Need enough for: tiles + decrypt_buf + adpcma + adpcmb + headroom */
-	Uint32 total_rom_need = tiles_size + decrypt_overhead + adpcma_size + adpcmb_size + PSRAM_HEADROOM;
+	small_psram = free_psram < SMALL_PSRAM;
+	Uint32 headroom = small_psram ? SMALL_HEADROOM : PSRAM_HEADROOM;
+	Uint32 total_rom_need = tiles_size + decrypt_overhead + adpcma_size + adpcmb_size + headroom;
 	streaming_tiles = 0;
 	streaming_adpcma = 0;
 	streaming_adpcmb = 0;
@@ -1867,12 +1939,13 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		   adpcmb_size / (1024*1024), free_psram / (1024*1024));
 
 	if (total_rom_need > free_psram) {
+		printf("Free PSRAM %u KB\n", free_psram / 1024);
 		printf("ROMs too large for PSRAM (%u MB needed, %u MB free) — using streaming\n",
 			   total_rom_need / (1024*1024), free_psram / (1024*1024));
 
 		/* Decide what to stream based on size.
 		 * Strategy: stream the largest regions first until total fits */
-		Uint32 budget = free_psram - PSRAM_HEADROOM;
+		Uint32 budget = free_psram > headroom ? free_psram - headroom : 0;
 
 		/* Always try to stream tiles (usually the largest) */
 		if (tiles_size > budget / 2 || tiles_size + adpcma_size + adpcmb_size > budget) {
@@ -1885,15 +1958,18 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		}
 
 		/* Recalculate remaining budget */
-		Uint32 remaining = budget - (streaming_tiles ? 0 : tiles_size);
-		remaining -= SPRITE_CACHE_BUDGET; /* reserve for sprite cache if streaming */
+		/* Signed: with little PSRAM it went below zero and wrapped, and the samples got no cache but all of it */
+		int32_t left = (int32_t)budget - (int32_t)(streaming_tiles
+				? (small_psram ? SMALL_SPRITE_CACHE : SPRITE_CACHE_BUDGET) : tiles_size + decrypt_overhead);
+		Uint32 remaining = left > 0 ? (Uint32)left : 0;
 
 		if (conf.sound && adpcma_size > 0) {
 			if (adpcma_size > remaining) {
 				streaming_adpcma = 1;
 				r->adpcma.p = NULL;
 				r->adpcma.size = adpcma_size;
-				remaining -= ADPCM_CACHE_BUDGET;
+				Uint32 cache = small_psram ? SMALL_ADPCM_CACHE : ADPCM_CACHE_BUDGET;
+				remaining = remaining > cache ? remaining - cache : 0;
 			} else {
 				allocate_region(&r->adpcma, adpcma_size, REGION_AUDIO_DATA_1);
 				remaining -= adpcma_size;
@@ -1951,6 +2027,15 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 
 	iloadbuf = malloc(LOAD_BUF_SIZE);
 
+	if (streaming_tiles || streaming_adpcma || streaming_adpcmb) {      /* the game's cache folder */
+		char dir[128];
+		strncpy(dir, ctile_path, sizeof(dir) - 1);
+		dir[sizeof(dir) - 1] = 0;
+		char *sl = strrchr(dir, '/');
+		if (sl) *sl = 0;
+		mkdir(dir, 0777);
+	}
+
 	/*
 	 * Open cache files for streaming regions.
 	 * If cache files already exist, we skip extracting those regions from ZIP.
@@ -1983,13 +2068,26 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 			stream_tile_file = fopen(ctile_path, "w+b");
 			if (stream_tile_file) {
 				/* Pre-fill file to full size (zeroed) */
-				Uint8 zero[4096];
-				memset(zero, 0, sizeof(zero));
-				for (Uint32 off = 0; off < tiles_size; off += sizeof(zero)) {
-					Uint32 chunk = sizeof(zero);
+				Uint32 zsize = CACHE_PIECE;
+				Uint8 *zero;
+				while (!(zero = heap_caps_aligned_alloc(128, zsize, MALLOC_CAP_SPIRAM)) && zsize > 4096) zsize /= 2;
+				if (zero) memset(zero, 0, zsize);
+				for (Uint32 off = 0; zero && off < tiles_size; off += zsize) {
+					Uint32 chunk = zsize;
 					if (off + chunk > tiles_size) chunk = tiles_size - off;
-					fwrite(zero, 1, chunk, stream_tile_file);
+					if (fwrite(zero, 1, chunk, stream_tile_file) != chunk) {     /* say so: the game would show garbage */
+						fclose(stream_tile_file);
+						stream_tile_file = NULL;
+						remove(ctile_path);
+						gn_set_error_msg("The game's sprite file could not be written: is the drive full?");
+						gn_close_zip(gz);
+						if (gzp) gn_close_zip(gzp);
+						free(zero);
+						free(drv);
+						return GN_FALSE;
+					}
 				}
+				free(zero);
 				fflush(stream_tile_file);
 				fsync(fileno(stream_tile_file));
 				fclose(stream_tile_file);
@@ -2008,7 +2106,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		} else {
 			remove(vroma_path);
 			printf("Creating ADPCM-A cache: %s (%u MB)\n", vroma_path, adpcma_size / (1024*1024));
-			stream_adpcma_file = fopen(vroma_path, "w+b");
+			stream_adpcma_file = open_part(vroma_path);
 		}
 	}
 	if (streaming_adpcmb && adpcmb_size > 0) {
@@ -2018,7 +2116,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		} else {
 			remove(vromb_path);
 			printf("Creating ADPCM-B cache: %s (%u MB)\n", vromb_path, adpcmb_size / (1024*1024));
-			stream_adpcmb_file = fopen(vromb_path, "w+b");
+			stream_adpcmb_file = open_part(vromb_path);
 		}
 	}
 
@@ -2147,6 +2245,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 
 	}
 	int64_t load_elapsed_us = esp_timer_get_time() - load_start_us;
+	if (s_io_us) printf("Cache files: %lld ms on the drive\n", s_io_us / 1000);
 	printf("=== LOAD SUMMARY: total=%lldms  load=%lldms  skip=%lldms  files=%d ===\n",
 		   load_elapsed_us / 1000, total_load_us / 1000, total_skip_us / 1000, drv->nb_romfile);
 	gn_terminate_pbar();
@@ -2243,7 +2342,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		}
 		/* Set up streaming from the .ctile file */
 		if (setup_sprite_streaming(ctile_path, tiles_size) != GN_TRUE) {
-			printf("ERROR: Failed to set up sprite streaming\n");
+			gn_set_error_msg("The sprite cache could not be set up: not enough memory, or the drive is full or read-only.");
 			return GN_FALSE;
 		}
 	}
@@ -2254,6 +2353,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 			fflush(stream_adpcma_file);
 			fsync(fileno(stream_adpcma_file));
 			fclose(stream_adpcma_file);
+			part_done(vroma_path);
 			stream_adpcma_file = NULL;
 		}
 		if (setup_adpcm_streaming(&adpcm_cacheA, vroma_path, adpcma_size, &r->adpcma) != GN_TRUE) {
@@ -2266,6 +2366,7 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 			fflush(stream_adpcmb_file);
 			fsync(fileno(stream_adpcmb_file));
 			fclose(stream_adpcmb_file);
+			part_done(vromb_path);
 			stream_adpcmb_file = NULL;
 		}
 		if (setup_adpcm_streaming(&adpcm_cacheB, vromb_path, adpcmb_size, &r->adpcmb) != GN_TRUE) {
@@ -2781,7 +2882,7 @@ void open_nvram(char *name) {
     char *filename;
     size_t totread = 0;
 #ifdef EMBEDDED_FS
-    const char *gngeo_dir = ROOTPATH"save/";
+    const char *gngeo_dir = ng_save_dir();
 #elif defined(__AMIGA__)
     const char *gngeo_dir = "/PROGDIR/save/";
 #else
@@ -2807,7 +2908,7 @@ void open_memcard(char *name) {
     char *filename;
     size_t totread = 0;
 #ifdef EMBEDDED_FS
-    const char *gngeo_dir = ROOTPATH"save/";
+    const char *gngeo_dir = ng_save_dir();
 #elif defined(__AMIGA__)
     const char *gngeo_dir = "/PROGDIR/save/";
 #else
@@ -2828,7 +2929,7 @@ void open_memcard(char *name) {
 void save_nvram(char *name) {
     char *filename;
 #ifdef EMBEDDED_FS
-    const char *gngeo_dir = ROOTPATH"save/";
+    const char *gngeo_dir = ng_save_dir();
 #elif defined(__AMIGA__)
     const char *gngeo_dir = strdup("/PROGDIR/save/");
 #else
@@ -2858,7 +2959,7 @@ void save_nvram(char *name) {
 void save_memcard(char *name) {
     char *filename;
 #ifdef EMBEDDED_FS
-    const char *gngeo_dir = ROOTPATH"save/";
+    const char *gngeo_dir = ng_save_dir();
 #elif defined(__AMIGA__)
     const char *gngeo_dir = strdup("/PROGDIR/save/");
 #else
@@ -2891,7 +2992,9 @@ int load_game_config(char *rom_name) {
 	char *gpath;
 	char *drconf;
 #ifdef EMBEDDED_FS
-    gpath=ROOTPATH"conf/";
+    static char confdir[280];
+    snprintf(confdir, sizeof(confdir), "%sconf/", ng_rom_dir());
+    gpath=confdir;
 #else
     gpath=get_gngeo_dir();
 #endif

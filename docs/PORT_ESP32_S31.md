@@ -120,6 +120,13 @@ at most, so this is overclocking: tested on one board (2026-12-23, desk, chip at
 - Off by itself after an error restart (panic, watchdog, brownout), or when the last start with it did not last 10 s (NVS "cpuboost",
   "cpub_try"). Before a restart the clocks go back to ESP-IDF's. `papp_dev.py info` shows `cpu_mhz`.
 
+## Neo Geo (app 0.2.3)
+
+Apps have ~11 MB of PSRAM here (P4 boards: over 20). Below 16 MB free the app plans smaller: sprite cache 4 MB at most, samples
+256 KB, 68K block pool from 512 KB. Data file, saves and caches sit beside the games, so a USB drive alone works.
+Of 32 games tried, 22 run. Ten are too big and say so: mslug3, mslug4, mslug5, kof97pls, kof98, kof2002, samsho4, shocktro,
+s1945p, preisle2 (program ROM of 4 MB and more). The first start of a game writes its cache files (~18 s for a 2 MB one).
+
 ## Pins (schematic V1.0)
 
 In `boards/guition_s31_7/board/board_pins.h`. Not used yet: touch reset 60, battery voltage 57, BOOT 61.
