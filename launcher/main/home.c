@@ -288,6 +288,9 @@ static void scan_dir(const char *base, const char *parent)
     closedir(d);
 }
 
+/* The Store's tile: first on the main page, not an app on the card */
+static app_entry_t s_store_tile = { .path = "store", .name = "Store", .id = "launcher.store" };
+
 /* The Store's icon, and the Community folder's when a card has that folder (community apps
  * used to be installed there; now they go to their category's folder, so it is no longer
  * made), are built into the launcher and written to the card for LVGL. */
@@ -295,7 +298,6 @@ extern const uint8_t folder_community_png_start[] asm("_binary_folder_community_
 extern const uint8_t folder_community_png_end[] asm("_binary_folder_community_png_end");
 extern const uint8_t store_png_start[] asm("_binary_store_png_start");
 extern const uint8_t store_png_end[] asm("_binary_store_png_end");
-#define STORE_ICON "/sd/launcher/store.png"
 
 /* Writes a built-in file unless the card has one (of the same size: keep_any = any size) */
 static void embedded_file(const char *path, const uint8_t *start, const uint8_t *end, bool keep_any)
@@ -315,17 +317,49 @@ static void community_folder(void)
     if (done) return;
     if (stat(APPS_DIR, &st) != 0) return;                   /* no card (yet) */
     done = true;
-    mkdir("/sd/launcher", 0775);
-    embedded_file(STORE_ICON, store_png_start, store_png_end, false);
     const char *dir = APPS_DIR "/" LX_APPSTORE_COMMUNITY;
     if (stat(dir, &st) != 0) return;
     embedded_file(APPS_DIR "/" LX_APPSTORE_COMMUNITY "/icon.png", folder_community_png_start,
                   folder_community_png_end, true);
 }
 
+/* The Store tile's icon goes to the card, or with no card to the first USB drive that has apps */
+static void store_icon(void)
+{
+    static uint32_t written;        /* bit 0 = the card, then the USB drives: checked once each */
+    struct stat st;
+    s_store_tile.icon[0] = 0;
+    for (int i = 0; i <= LX_USBDISK_MAX_DEVICES; i++) {
+        char root[8] = "/sd", path[32];
+        if (i == 0) {
+            if (!bsp_sdcard_mounted()) continue;
+        } else {
+            lx_usbdisk_info_t usb;
+            lx_usbdisk_info_at(i - 1, &usb);
+            if (!usb.mounted) { written &= ~(1u << i); continue; }      /* another drive may come */
+            if (i == 1) snprintf(root, sizeof(root), "/usb");
+            else snprintf(root, sizeof(root), "/usb%d", i - 1);
+        }
+        snprintf(path, sizeof(path), "%s/apps", root);
+        if (stat(path, &st) != 0) continue;
+        if (!(written & (1u << i))) {
+            snprintf(path, sizeof(path), "%s/launcher", root);
+            mkdir(path, 0775);
+            snprintf(path, sizeof(path), "%s/launcher/store.png", root);
+            embedded_file(path, store_png_start, store_png_end, false);
+            written |= 1u << i;
+        }
+        snprintf(path, sizeof(path), "%s/launcher/store.png", root);
+        if (stat(path, &st) != 0) continue;
+        snprintf(s_store_tile.icon, sizeof(s_store_tile.icon), "S:%s", path);
+        return;
+    }
+}
+
 static void scan_apps(void)
 {
     community_folder();
+    store_icon();
     s_napps = s_ninstalled = 0;
     s_files_app[0] = 0;
     if (!apps_room()) return;
@@ -415,8 +449,6 @@ static lv_obj_t *make_icon(lv_obj_t *parent, const app_entry_t *e, int size)
     return icon_box(parent, e->icon, e->id[0] ? e->id : e->name, e->name, e->is_folder, size);
 }
 
-/* The Store's tile: first on the main page, not an app on the card */
-static app_entry_t s_store_tile = { .path = "store", .icon = "S:" STORE_ICON, .name = "Store", .id = "launcher.store" };
 static lv_obj_t *s_store_badge;         /* updates waiting, on the tile */
 static int s_badge_shown;
 

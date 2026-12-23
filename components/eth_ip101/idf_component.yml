@@ -1,0 +1,6 @@
+dependencies:
+  # The IP101 driver left ESP-IDF in version 6
+  espressif/ip101:
+    version: "1.1.0"
+    rules:
+      - if: "idf_version >=6.0"

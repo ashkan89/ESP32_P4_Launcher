@@ -6,8 +6,13 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_eth.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 6
+#include "esp_eth_phy_ip101.h"      /* espressif/ip101: left ESP-IDF in version 6 */
+#endif
 #include "esp_eth_netif_glue.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
@@ -22,6 +27,12 @@ static bool s_eth_connected_handler;
 static bool s_got_ip_handler;
 static bool s_lost_ip_handler;
 static volatile bool s_link_up;
+
+/* What the EMAC driver allocates its received packets with (CMakeLists.txt); lwIP frees them with free() */
+void *lx_eth_rx_malloc(size_t size)
+{
+    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+}
 
 /* esp_eth_start waits for the link's auto-negotiation (up to 4 s with no cable): not at start-up */
 static void start_task(void *arg)
@@ -59,6 +70,15 @@ esp_err_t eth_ip101_start(const eth_ip101_pins_t *pins)
     emac_cfg.smi_gpio.mdio_num = pins->mdio;
     emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_EXT_IN;
     emac_cfg.clock_config.rmii.clock_gpio = pins->clock;
+#if CONFIG_IDF_TARGET_ESP32S31      /* its defaults are RGMII */
+    emac_cfg.interface = EMAC_DATA_INTERFACE_RMII;
+    emac_cfg.emac_dataif_gpio.rmii = (eth_mac_rmii_gpio_config_t){
+        .tx_en_num = pins->tx_en, .txd0_num = pins->txd0, .txd1_num = pins->txd1,
+        .crs_dv_num = pins->crs_dv, .rxd0_num = pins->rxd0, .rxd1_num = pins->rxd1,
+    };
+    emac_cfg.clock_config_out_in.rmii.clock_mode = EMAC_CLK_EXT_IN;
+    emac_cfg.clock_config_out_in.rmii.clock_gpio = -1;
+#endif
 
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
     phy_cfg.phy_addr = pins->phy_addr;

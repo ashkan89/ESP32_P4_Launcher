@@ -9,9 +9,8 @@
 #define BOARD_LCD_HSYNC     44
 #define BOARD_LCD_VSYNC     45
 #define BOARD_LCD_DATA      { 36, 37, 38, 39, 46,   7, 35, 48, 49, 50, 51,   4, 5, 0, 1, 6 }   /* B0-4, G0-5, R0-4 */
-/* 43 MHz = 50 Hz with the blanking in board_display.c (Guition's demo: 34 MHz, 40 Hz). At 51.2 MHz (60 Hz) the
- * scan-out ran out of data while an app drew and something else read the PSRAM: ~100 underruns a second, at 43 none. */
-#define BOARD_LCD_PCLK_HZ   43000000
+/* As Guition's demos: 34 MHz = 40 Hz with the blanking in board_display.c */
+#define BOARD_LCD_PCLK_HZ   34000000
 
 #define BOARD_I2C_PORT      0       /* GT911, RX8025T, ES8389 */
 #define BOARD_I2C_SDA       2
@@ -26,7 +25,20 @@
 #define BOARD_AUDIO_RATE    48000
 #define BOARD_MIC_GAIN_DB   30
 
-/* Not used yet (schematic V1.0): touch reset 60, battery voltage 57, BOOT 61, Ethernet RMII 8 9 10 12 13 15 17 18 19 53 */
+/* Not used yet (schematic V1.0): touch reset 60, battery voltage 57, BOOT 61 */
+
+/* IP101 on RMII, 50 MHz clock from the PHY; pins as in Guition's demo configuration */
+#define BOARD_ETH_MDC       53
+#define BOARD_ETH_MDIO      10
+#define BOARD_ETH_RESET     17
+#define BOARD_ETH_CLOCK     13
+#define BOARD_ETH_TX_EN     12
+#define BOARD_ETH_TXD0      8
+#define BOARD_ETH_TXD1      9
+#define BOARD_ETH_CRS_DV    15
+#define BOARD_ETH_RXD0      19
+#define BOARD_ETH_RXD1      18
+#define BOARD_ETH_PHY_ADDR  -1      /* found at start-up */
 
 /* SDMMC slot 0 on its own (IOMUX) pins; the card's supply is always on, no card-detect line */
 #define BOARD_SD_CLK        24

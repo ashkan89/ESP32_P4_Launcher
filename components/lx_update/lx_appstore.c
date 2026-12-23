@@ -42,6 +42,7 @@
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lx_sha256.h"
@@ -156,6 +157,8 @@ static void copy_str(char *dst, size_t len, cJSON *o, const char *key)
 }
 
 static bool download(const char *url, const char *path, const char *sha, long size, bool progress);
+/* While the catalogue is fetched: its ~100 small files share the connections (NULL otherwise) */
+static lx_http_keep_t *s_keep;
 
 static void stream_task(void *arg)
 {
@@ -482,17 +485,18 @@ const char *lx_appstore_icon_path(const lx_appstore_app_t *a, char *buf, int len
 /* Icons not on the card yet; a failed one is tried again next time */
 static void icons_sync(void)
 {
-    int want = 0, done = 0;
+    int want = 0, done = 0, saved = 0;
     char path[96];
     struct stat st;
+    int64_t t0 = esp_timer_get_time();
     for (int i = 0; i < s_count; i++)
         want += lx_appstore_icon_path(&s_apps[i], path, sizeof(path))[0] && stat(path, &st) != 0;
     for (int i = 0; i < s_count && want; i++) {
         if (!lx_appstore_icon_path(&s_apps[i], path, sizeof(path))[0] || stat(path, &st) == 0) continue;
-        download(s_apps[i].icon, path, NULL, 0, false);
+        saved += download(s_apps[i].icon, path, NULL, 0, false);
         s_percent = ++done * 100 / want;
     }
-    if (want) ESP_LOGI(TAG, "%d of %d icons saved", done, want);
+    if (want) ESP_LOGI(TAG, "%d of %d icons saved in %d s", saved, want, (int)((esp_timer_get_time() - t0) / 1000000));
 }
 
 static void fetch_task(void *arg)
@@ -529,11 +533,14 @@ static void fetch_task(void *arg)
         parse_data(cJSON_GetObjectItem(j, "data"));
         ESP_LOGI(TAG, "catalogue: %d apps, %d community, %d data packs", own, s_count - own, s_ndata);
         s_listed = true;                /* the list can be shown: data files and icons follow */
+        s_keep = lx_http_keep_new();    /* NULL: a connection per file */
         data_files_sync(j);
         cJSON_Delete(j);                /* not needed for the icons: free it before their downloads */
         j = NULL;
         s_percent = 0;
         icons_sync();
+        lx_http_keep_free(s_keep);
+        s_keep = NULL;
         s_state = LX_APPSTORE_DONE;
     }
     cJSON_Delete(j);
@@ -573,12 +580,18 @@ static bool download(const char *url, const char *path, const char *sha, long si
     make_dirs(path);
     uint8_t *buf = heap_caps_aligned_alloc(64, CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     FILE *f = fopen(tmp, "wb");
-    esp_http_client_handle_t c = lx_http_new(url);
+    int status = -1;
+    esp_http_client_handle_t c = NULL;
+    if (buf && f && s_keep) {
+        c = lx_http_keep_open(s_keep, url, &status, s_why, sizeof(s_why));
+    } else if (buf && f) {
+        c = lx_http_new(url);
+        if (c) status = lx_http_open(c, s_why, sizeof(s_why));
+    }
     mbedtls_sha256_context ctx;
     mbedtls_sha256_init(&ctx);
     mbedtls_sha256_starts(&ctx, 0);
     long got = 0;
-    int status = buf && f && c ? lx_http_open(c, s_why, sizeof(s_why)) : -1;
     bool ok = status == 200;
     if (!ok && status > 0) snprintf(s_why, sizeof(s_why), "HTTP %d", status);
     while (ok) {
@@ -596,15 +609,17 @@ static bool download(const char *url, const char *path, const char *sha, long si
         got += n;
         if (progress && size) s_percent = (int)((long long)got * s_pct_span / size);
     }
+    if (ok && !esp_http_client_is_complete_data_received(c)) {      /* the connection ended early */
+        ok = false;
+        snprintf(s_why, sizeof(s_why), "incomplete");
+    }
     uint8_t hash[32];
     mbedtls_sha256_finish(&ctx, hash);
     mbedtls_sha256_free(&ctx);
     if (f) fclose(f);
     free(buf);
-    if (c) {
-        esp_http_client_close(c);
-        esp_http_client_cleanup(c);
-    }
+    if (c && (!s_keep || !ok)) esp_http_client_close(c);           /* kept: only after a whole reply */
+    if (c && !s_keep) esp_http_client_cleanup(c);
     char hex[65];
     for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", hash[i]);
     if (ok && size && got != size) {

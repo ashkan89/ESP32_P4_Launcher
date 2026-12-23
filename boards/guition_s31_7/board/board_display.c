@@ -13,6 +13,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "driver/ledc.h"
+#include "soc/spi_mem_s_struct.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -63,6 +64,11 @@ esp_err_t bsp_display_init(void)
     s_flip = xSemaphoreCreateBinary();
     if (!s_vsync || !s_flip) return ESP_ERR_NO_MEM;
 
+    /* PSRAM controller: reads before writes. The scan-out reads all the time, and an app drawing (PPA, CPU
+     * writes) held it up until its FIFO ran dry: "LCD underrun", the picture jumps. (IDF's own function,
+     * psram_ctrlr_ll_set_axi_req_priority, is compiled in for later chips only; the bit works on v0.0.) */
+    SPIMEM2.mem_cache_fctrl.mem_arb_req0_pri = 1;
+
     esp_lcd_rgb_panel_config_t cfg = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
         .timings = {
@@ -75,7 +81,7 @@ esp_err_t bsp_display_init(void)
         .in_color_format = LCD_COLOR_FMT_RGB565,
         .out_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = NUM_FBS,
-        .dma_burst_size = 128,
+        .dma_burst_size = 64,
         .hsync_gpio_num = BOARD_LCD_HSYNC, .vsync_gpio_num = BOARD_LCD_VSYNC, .de_gpio_num = BOARD_LCD_DE,
         .pclk_gpio_num = BOARD_LCD_PCLK, .disp_gpio_num = -1,
         .data_gpio_nums = BOARD_LCD_DATA,

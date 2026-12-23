@@ -547,7 +547,7 @@ port then runs at full speed, which pads and keyboards use anyway. What to know:
 ### Wi-Fi network
 
 The network joined in **Settings → Wi-Fi** is saved on the card in `/sd/config/wifi.txt`, so it moves with the
-card to another board. To set up a board without its screen, write the file yourself:
+card to another board (without an SD card: on the USB drive, `/usb/config/wifi.txt`). To set up a board without its screen, write the file yourself:
 
 ```
 ssid=MyNetwork

@@ -118,9 +118,27 @@ static void post(cmd_t c)
  *   password=<password>
  * Written when a network picked in Settings first connects, removed by Forget. Hand-written
  * files work too. Older launchers kept it in NVS ("net": ssid, pass): read once and moved to the card.
+ * Without an SD card it is /usb/config/wifi.txt on a USB drive (mounted after start-up: usb_creds_look).
  * The time zone stays in NVS. */
-#define WIFI_DIR   "/sd/config"
-#define WIFI_FILE  WIFI_DIR "/wifi.txt"
+#define WIFI_FILE  "/config/wifi.txt"
+static const char *const k_usb[] = { "/usb", "/usb1", "/usb2", "/usb3" };
+#define USB_LOOK_US (30 * 1000000LL)   /* how long after start-up a USB drive is looked for */
+
+/* The volume that holds the file, or (write) the one it goes to; NULL: none */
+static const char *wifi_root(bool write)
+{
+    if (bsp_sdcard_mounted()) return "/sd";
+    char p[32];
+    struct stat st;
+    for (int pass = 0; pass <= (int)write; pass++) {        /* where it is already, then any drive */
+        for (size_t i = 0; i < sizeof(k_usb) / sizeof(k_usb[0]); i++) {
+            snprintf(p, sizeof(p), "%s%s", k_usb[i], pass ? "/config" : WIFI_FILE);
+            if (pass) mkdir(p, 0775);
+            if (stat(p, &st) == 0) return k_usb[i];
+        }
+    }
+    return NULL;
+}
 
 static void copy_field(char *dst, size_t size, const char *src)    /* cut to the field's size */
 {
@@ -131,7 +149,11 @@ static void copy_field(char *dst, size_t size, const char *src)    /* cut to the
 
 static bool file_load(void)
 {
-    FILE *f = fopen(WIFI_FILE, "r");
+    char path[32];
+    const char *root = wifi_root(false);
+    if (!root) return false;
+    snprintf(path, sizeof(path), "%s" WIFI_FILE, root);
+    FILE *f = fopen(path, "r");
     if (!f) return false;
     char line[128];
     s_ssid[0] = s_pass[0] = 0;
@@ -141,24 +163,33 @@ static bool file_load(void)
         else if (!strncmp(line, "password=", 9)) copy_field(s_pass, sizeof(s_pass), line + 9);
     }
     fclose(f);
-    ESP_LOGI(TAG, "network from %s: %s", WIFI_FILE, s_ssid[0] ? s_ssid : "(none)");
+    ESP_LOGI(TAG, "network from %s: %s", path, s_ssid[0] ? s_ssid : "(none)");
     return true;
 }
 
 static bool file_save(void)
 {
-    mkdir(WIFI_DIR, 0775);
-    FILE *f = fopen(WIFI_FILE ".tmp", "w");
+    char path[32], tmp[40];
+    const char *root = wifi_root(true);
+    if (!root) {
+        ESP_LOGW(TAG, "no SD card or USB drive: the network is not saved");
+        return false;
+    }
+    snprintf(path, sizeof(path), "%s/config", root);
+    mkdir(path, 0775);
+    snprintf(path, sizeof(path), "%s" WIFI_FILE, root);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
     if (!f) return false;
     fprintf(f, "# Wi-Fi network of the launcher (Settings -> Wi-Fi). Copy this file to another card to\n"
                "# set up a board, or delete it to forget the network.\n"
                "ssid=%s\npassword=%s\n", s_ssid, s_pass);
     bool ok = fclose(f) == 0;
     if (ok) {
-        remove(WIFI_FILE);                      /* FAT rename doesn't replace */
-        ok = rename(WIFI_FILE ".tmp", WIFI_FILE) == 0;
+        remove(path);                           /* FAT rename doesn't replace */
+        ok = rename(tmp, path) == 0;
     }
-    if (!ok) ESP_LOGW(TAG, "could not write %s", WIFI_FILE);
+    if (!ok) ESP_LOGW(TAG, "could not write %s", path);
     return ok;
 }
 
@@ -188,7 +219,7 @@ static void creds_load(void)
     if (nvs_get_u8(h, "tz", &tz) == ESP_OK && tz < ZONES) s_tz = tz;
     nvs_close(h);
     if (!from_file && s_ssid[0] && file_save()) {
-        ESP_LOGI(TAG, "network %s moved from NVS to %s", s_ssid, WIFI_FILE);
+        ESP_LOGI(TAG, "network %s moved from NVS to the card", s_ssid);
         nvs_creds_erase();
     }
 }
@@ -198,9 +229,21 @@ static void creds_save(bool keep)
     if (keep) {
         if (file_save()) nvs_creds_erase();
     } else {
-        remove(WIFI_FILE);
+        char path[32];
+        const char *root = wifi_root(false);
+        if (root) {
+            snprintf(path, sizeof(path), "%s" WIFI_FILE, root);
+            remove(path);
+        }
         nvs_creds_erase();
     }
+}
+
+/* No SD card: a USB drive mounts a moment after the network starts. True = a network was read from it */
+static bool usb_creds_look(void)
+{
+    if (s_ssid[0] || s_want || esp_timer_get_time() > USB_LOOK_US || bsp_sdcard_mounted()) return false;
+    return file_load() && s_ssid[0];
 }
 
 /* ── Events ──────────────────────────────────────────────────── */
@@ -331,6 +374,16 @@ static esp_err_t wifi_start(void)
     esp_err_t e = esp_wifi_start();
     /* Keep the radio initialized for ESPN/BLE but never join an AP. */
     if (e == ESP_OK && wifi_blocked()) esp_wifi_disconnect();
+#if CONFIG_IDF_TARGET_ESP32S31
+    /* Wi-Fi 4, not 6: on this chip (rev v0.0, IDF 6.1.1) with a weak signal (-73..-77 dBm) downloads over 802.11n were
+     * faster than over 802.11ax in all 5 rounds, by 10% to 170%. Measure again with a newer IDF or chip. */
+    if (e == ESP_OK) esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+#endif
+#if CONFIG_IDF_TARGET_ESP32S31 && !CONFIG_BT_ENABLED
+    /* Wi-Fi in the chip: IDF starts it in modem sleep, where packets wait at the access point for the next beacon
+     * (~100 ms). Bluetooth on the same radio needs that sleep: esp_wifi aborts without it. */
+    if (e == ESP_OK) esp_wifi_set_ps(WIFI_PS_NONE);
+#endif
     int cap = bsp_wifi_max_tx_qdbm();
     if (e == ESP_OK && cap > 0) {
         esp_err_t pe = esp_wifi_set_max_tx_power((int8_t)cap);
@@ -606,6 +659,11 @@ static void net_task(void *arg)
                     s_state = s_want ? LX_NET_CONNECTING : LX_NET_IDLE;
                     if (s_want) join();
                 }
+            }
+            if (!wifi_blocked() && !s_paused && usb_creds_look()) {
+                s_want = true;
+                s_state = LX_NET_CONNECTING;
+                if (radio_start()) join();
             }
             /* Joined but no address (DHCP lost on a weak link): a drop never comes, so leave
              * and let the disconnect handler retry */
@@ -1144,7 +1202,7 @@ static void diag_task(void *arg)
     esp_wifi_get_bandwidth(WIFI_IF_STA, &bw);
     esp_wifi_get_protocol(WIFI_IF_STA, &proto);
     wifi_ps_type_t ps = WIFI_PS_NONE;
-#if LX_HOSTED_MAJOR >= 2
+#if CONFIG_IDF_TARGET_ESP32S31 || LX_HOSTED_MAJOR >= 2
     esp_wifi_get_ps(&ps);
 #endif
     diag("tx power %.2f dBm, bandwidth %d, protocol 0x%x, power save %d, ap phy b%d g%d n%d ax%d\n", power / 4.0,

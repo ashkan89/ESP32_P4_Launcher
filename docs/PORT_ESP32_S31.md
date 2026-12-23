@@ -19,16 +19,17 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 
 | Part | State |
 |---|---|
-| Display, 2 frame buffers, PPA | works, 50 Hz |
+| Display, 2 frame buffers, PPA | works, 40 Hz |
 | Touch (GT911, polled) | works |
 | Apps (loading, threads, FAST memory) | smoke tests and `ppa_test` pass (`irq_test` has no free pins here); executable memory for JITs (gba) not tried |
 | Wi-Fi (in the chip), NTP, Store catalogue | works |
 | USB host: drives | works (high speed); gamepads, keyboards and hubs not tried |
 | Clock chip (RX8025T) | set and read back; not tried over a power cut |
 | Audio (ES8389) | initialises and plays; not listened to |
-| SD card | pins checked with the schematic, not tried with a card |
+| SD card | pins checked with the schematic, not tried with a card; without one, apps, setup and the Wi-Fi network live on a USB drive |
 | Microphone | not tried |
-| Bluetooth, ESP-NOW, Ethernet, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
+| Ethernet (IP101) | works: 29 Mbit/s down, 46-63 up, HTTPS 15 down; used before Wi-Fi |
+| Bluetooth, ESP-NOW, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
 
 ## What differs from the P4
 
@@ -36,29 +37,46 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 - PSRAM is executable at its own address (`LX_PSRAM_EXEC`). A second executable mapping, as on the P4, ends in a fatal
   "MSPI PSRAM error".
 - SIMD exists on core 1 only and isn't the P4's: `papp_chip_rev()` returns -1, so apps take their C code.
+- Wi-Fi speed: ESP-IDF's default TCP window (5760 bytes) held internet downloads at 2 Mbit/s; `sdkconfig.board` now has
+  large windows and enough receive buffers. The rest is the radio: the printed antenna sits flat behind the display and
+  there is no connector for another. At -71..-79 dBm the board gets 2-5 Mbit/s where a 7" P4 beside it (-66..-70 dBm) gets
+  5-12. The chip's counters show damaged and repeated packets, no full buffers. Measured: Wi-Fi 4 beats Wi-Fi 6 (used),
+  running the display costs reception (up to 40%); LCD pin drive, PSRAM pin drive, PSRAM at 200 MHz, 15 dBm and a 40 MHz
+  channel don't help. Not tried: close to the access point.
+- Ethernet: IP101 on RMII through `components/eth_ip101` (driver from the espressif/ip101 package, IDF 6 has none). Its
+  driver takes received packets from malloc, so from internal RAM: with the large TCP window a download left 748 bytes
+  free. `eth_ip101/CMakeLists.txt` points that at PSRAM (P4 boards too); the low point is now ~37 KB with the USB drive
+  busy as well (one run showed 8 KB, not explained or seen again). Open: a USB drive stopped answering ("Transfer
+  failed: Status 3") around the time the cable was first plugged in, cured by a restart; DevLink `get` sometimes loses
+  its reply while the network is busy; going back to Wi-Fi when the cable is pulled is not tried.
 - The Wi-Fi and Bluetooth radio is in the chip: no esp_hosted, `lx_native_radio.c` answers for the C6 calls.
 - IDF 6: `json` and `usb` are managed components, mbedTLS 4 (PSA random numbers, private `sha256.h`: `lx_sha256.h`). The
   stock USB host claims whole interfaces only (`claim_endpoint` in lx_svc_usbh.c falls back to that).
 
 ## Display and PSRAM bandwidth
 
-The RGB panel is scanned out of PSRAM all the time. When the PPA and the CPU use the PSRAM too, the scan-out can run dry:
-the driver logs `lcd.rgb: LCD underrun` from its interrupt, on the UART and into the USB link, where it breaks DevLink
-replies (a failing `papp_dev.py shot` is the symptom). Underruns in 5 s with an app drawing / plus constant screen reads:
+The RGB panel is scanned out of PSRAM all the time. When an app draws (PPA and CPU writes) the scan-out can run dry: the
+picture jumps, and the driver logs `lcd.rgb: LCD underrun` from its interrupt, on the UART and into the USB link, where it
+breaks DevLink replies (a failing `papp_dev.py shot` is the symptom).
 
-| Setting | Physics Playground |
-|---|---|
-| 51.2 MHz (60 Hz), PPA bursts 128 bytes | about 1000 / not measured |
-| 51.2 MHz, PPA bursts 32 | 9 / 600 |
-| 43 MHz (50 Hz), PPA bursts 32 (in use) | 0 / 0 |
+The cure is `mem_arb_req0_pri` in the PSRAM controller (SPIMEM2, 0x2050203C bit 10): reads before writes. IDF 6.1.1 has a
+function for it but compiles it in for later chips only; on our v0.0 chip the bit works. Set in `board_display.c`.
+Underruns in 5 s with Sprite Demo, alone / plus constant screen reads:
 
-Sprite Demo, the heaviest one, still has 0-8 / 29-83 at 43 MHz. DMA burst 128 instead of 64 helped little, the
-interconnect's QoS priority not at all, and the PSRAM controller's read priority bit (IDF allows it from chip v3.0) hung
-the board.
+| Pixel clock | Reads first | Underruns |
+|---|---|---|
+| 43 MHz (50 Hz) | no | 0-4 / 42-73 |
+| 43 MHz (50 Hz) | yes | 0 / 0 |
+| 34 MHz (40 Hz, in use) | yes | 0 / 0 |
+
+34 MHz, the timings and the 64-byte DMA burst are those of Guition's own demos (JC1060F570C_I_W_Y.zip). PPA bursts are 32
+bytes (`LX_PPA_BURST`); with 128 there were far more underruns. The interconnect's QoS priority changed nothing. Guition also runs
+the PSRAM at 200 MHz and the code from PSRAM; we keep 250 MHz and flash. Changing the pixel clock to 36 MHz on the running
+display (a test) left it in a permanent underrun: set it at start-up only.
 
 ## Pins (schematic V1.0)
 
-In `boards/guition_s31_7/board/board_pins.h`. Not used yet: touch reset 60, battery voltage 57, BOOT 61, Ethernet RMII
-8 TXD0, 9 TXD1, 10 MDIO, 12 TXEN, 13 CLK, 15 RXDV, 17 reset, 18 RXD1, 19 RXD0, 53 MDC. GPIO 55 is tied to the codec's
+In `boards/guition_s31_7/board/board_pins.h`. Not used yet: touch reset 60, battery voltage 57, BOOT 61.
+Ethernet RMII: 8 TXD0, 9 TXD1, 10 MDIO, 12 TXEN, 13 CLK, 15 RXDV, 17 reset, 18 RXD1, 19 RXD0, 53 MDC. GPIO 55 is tied to the codec's
 data input (GPIO 56) by a 0 ohm resistor: never drive it. The factory firmware goes back with
 `esptool --port COM13 write-flash 0x0 <16 MB backup>`.
