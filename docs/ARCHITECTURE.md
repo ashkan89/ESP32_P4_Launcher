@@ -478,7 +478,7 @@ by `lx_ui` with the light `lx_gfx` renderer into the panel buffer, and the app's
   emulators have their own in-game menu (`odroid_menu.h`), drawn by the launcher like the HOME menu.
 - **Developer mode**: the DevLink service (§7.8).
 - **Start at boot**: Settings → "At boot" picks an app with the search screen ("None" turns it off);
-  the path is in `/sd/config/autostart.txt`. After boot a "Starting X" screen counts 2.5 s; a touch
+  the path is in `/sd/config/autostart.txt` (no SD card: on a USB drive, waited for up to 20 s after power-on). After boot a "Starting X" screen counts 2.5 s; a touch
   held 300 ms, a pad button or a key opens a box "Quit to launcher" / "Start X". Skipped after a crash
   notice or a panic/watchdog reset, so a crashing app can't lock the board in a loop; moving the app
   to another folder updates the file.

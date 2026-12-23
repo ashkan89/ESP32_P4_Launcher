@@ -23,11 +23,12 @@ void lx_devlink_pause(bool pause);
 /* Freeze commands for a pending storage-mode reboot, unless a transfer/app is active. */
 bool lx_devlink_prepare_storage_restart(void);
 /* DevLink over the network (TCP, CONFIG_LX_DEVLINK_TCP): switched on and off in Settings -> Wi-Fi,
- * off by default, kept in /sd/config/devlink.txt. While it is on, Wi-Fi stays up while apps run so a
+ * off by default, kept in /sd/config/devlink.txt (no SD card: on a USB drive). While it is on, Wi-Fi stays up while apps run so a
  * host can go on monitoring or stopping them. */
 bool        lx_devlink_network_available(void);   /* compiled in and its task running */
 bool        lx_devlink_network_enabled(void);     /* switched on */
 void        lx_devlink_network_set(bool on);      /* from the UI task: writes the card */
+void        lx_devlink_network_look(void);        /* a USB drive mounted, no SD card: switched on there? */
 const char *lx_devlink_network_pin(void);         /* the six-digit PIN */
 uint16_t    lx_devlink_network_port(void);
 

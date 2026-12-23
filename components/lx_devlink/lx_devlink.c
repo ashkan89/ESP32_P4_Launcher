@@ -16,6 +16,7 @@
 #include "lx_input.h"
 #include "lx_net.h"
 #include "lx_usbdisk.h"
+#include "lx_cfg.h"
 #include "lx_bt.h"
 #include "lx_c6.h"
 
@@ -82,8 +83,9 @@ static unsigned s_tcp_lockouts;                            /* in a row, since th
 static int64_t s_tcp_auth_block_until;
 static int64_t s_tcp_connected_us;
 /* Settings -> Wi-Fi -> DevLink: the listener runs only while this is on (off by default), kept in
- * /sd/config/devlink.txt ("network=on") */
-#define TCP_CONFIG "/sd/config/devlink.txt"
+ * devlink.txt ("network=on") in /sd/config, or on a USB drive: lx_cfg_path */
+#define TCP_CONFIG "devlink.txt"
+static bool s_tcp_set;                                     /* switched by hand since the start */
 static volatile bool s_tcp_on;
 #endif
 
@@ -1260,6 +1262,7 @@ void lx_devlink_network_set(bool on)
 {
 #if CONFIG_LX_DEVLINK_TCP
     if (!s_tcp_ready || on == s_tcp_on) return;
+    s_tcp_set = true;
     if (on && !tcp_task_start()) return;
     s_tcp_on = on;
     if (!on) {                       /* a connected host goes too */
@@ -1268,7 +1271,8 @@ void lx_devlink_network_set(bool on)
         xSemaphoreGive(s_tcp_tx_lock);
     }
     if (s_tcp_task) xTaskNotifyGive(s_tcp_task);
-    FILE *f = fopen(TCP_CONFIG, "w");
+    char path[LX_CFG_PATH];
+    FILE *f = lx_cfg_path(TCP_CONFIG, true, path, sizeof(path)) ? fopen(path, "w") : NULL;
     if (f) {
         fprintf(f, "# DevLink over the network (Settings -> Wi-Fi -> DevLink): papp_dev.py --host <ip>\n"
                    "network=%s\n", on ? "on" : "off");
@@ -1276,6 +1280,23 @@ void lx_devlink_network_set(bool on)
     }
 #else
     (void)on;
+#endif
+}
+
+void lx_devlink_network_look(void)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    if (!s_tcp_ready || s_tcp_on || s_tcp_set) return;
+    char path[LX_CFG_PATH], line[64];
+    FILE *f = lx_cfg_path(TCP_CONFIG, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
+    bool on = false;
+    while (f && fgets(line, sizeof(line), f))
+        if (!strncmp(line, "network=on", 10)) on = true;
+    if (f) fclose(f);
+    if (!on || !tcp_task_start()) return;
+    s_tcp_on = true;
+    xTaskNotifyGive(s_tcp_task);
+    ESP_LOGI(TAG, "DevLink over the network is on (%s)", path);
 #endif
 }
 
@@ -1359,16 +1380,8 @@ esp_err_t lx_devlink_start(void)
                  esp_err_to_name(pin_err));
     } else {
         s_tcp_ready = true;
-        FILE *f = fopen(TCP_CONFIG, "r");
-        char line[64];
-        bool on = false;
-        while (f && fgets(line, sizeof(line), f))
-            if (!strncmp(line, "network=on", 10)) on = true;
-        if (f) fclose(f);
-        if (on && tcp_task_start()) {
-            s_tcp_on = true;
-            xTaskNotifyGive(s_tcp_task);
-        } else if (!on) ESP_LOGI(TAG, "DevLink over the network is off (Settings -> Wi-Fi -> DevLink)");
+        lx_devlink_network_look();
+        if (!s_tcp_on) ESP_LOGI(TAG, "DevLink over the network is off (Settings -> Wi-Fi -> DevLink)");
     }
 #endif
 #if CONFIG_LX_DEVLINK_UART

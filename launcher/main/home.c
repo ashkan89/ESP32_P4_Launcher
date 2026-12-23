@@ -138,6 +138,7 @@ static lv_obj_t *s_auto_btn, *s_auto_val;     /* Settings: the app started at bo
 static void on_auto_click(lv_event_t *ev);
 static void autostart_show(void);
 static void autostart_load(void);
+static void autostart_look(void);
 static void autostart_moved(const char *from_dir, const char *to_dir);
 
 /* ── Focus (gamepad / keyboard): nearest item in the pressed direction ──── */
@@ -2973,7 +2974,11 @@ static void update_status(lv_timer_t *t)
         usb_gen = lx_usbdisk_generation();
         tick = 0;
         if (lv_screen_active() == s_home) refresh_home();
-        if (!bsp_sdcard_mounted()) lx_input_pad_reload_maps();  /* the mappings may be on that drive */
+        if (!bsp_sdcard_mounted()) {            /* the settings may be on that drive */
+            lx_input_pad_reload_maps();
+            lx_devlink_network_look();
+        }
+        autostart_look();
     }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;
@@ -3925,11 +3930,13 @@ static void launch(const char *path)
  * back to the launcher, or start the app now. The app is not started after a crash (an app's crash
  * record, or the launcher's own panic or watchdog), so a bad app can't keep the board restarting. */
 
-#define AUTOSTART_FILE    "/sd/config/autostart.txt"
+#define AUTOSTART_FILE    "autostart.txt"         /* in /sd/config, or on a USB drive: lx_cfg_path */
+#define AUTOSTART_USB_US  20000000                /* from power-on: how long a USB drive is waited for */
 #define AUTOSTART_WAIT_US 2500000
 #define AUTOSTART_HOLD_US 300000
 
 static char s_auto[160];            /* the .papp, "" = none */
+static bool s_auto_pending;         /* the setting, or its app, may be on a USB drive that is not mounted yet */
 static int s_auto_state;            /* 0 nothing, 1 the starting screen, 2 the menu */
 static int64_t s_auto_end, s_auto_down_since;
 static lv_obj_t *s_auto_scr, *s_auto_bar, *s_auto_box;
@@ -3949,11 +3956,27 @@ static void autostart_name(const char *path, char *out, size_t len)
 
 static void autostart_load(void)
 {
+    char path[LX_CFG_PATH];
     s_auto[0] = 0;
-    FILE *f = fopen(AUTOSTART_FILE, "r");
+    FILE *f = lx_cfg_path(AUTOSTART_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
     if (!f) return;
     if (fgets(s_auto, sizeof(s_auto), f)) s_auto[strcspn(s_auto, "\r\n")] = 0;
     fclose(f);
+}
+
+static void autostart_save(void)
+{
+    char path[LX_CFG_PATH];
+    if (!lx_cfg_path(AUTOSTART_FILE, s_auto[0] != 0, path, sizeof(path))) {
+        if (s_auto[0]) ESP_LOGW(TAG, "at boot: not saved, no SD card or USB drive");
+        return;
+    }
+    if (!s_auto[0]) {
+        unlink(path);
+        return;
+    }
+    FILE *f = fopen(path, "w");
+    if (f) { fprintf(f, "%s\n", s_auto); fclose(f); }
 }
 
 static void autostart_show(void)
@@ -3968,13 +3991,8 @@ static void autostart_show(void)
 static void autostart_pick(const char *path)
 {
     snprintf(s_auto, sizeof(s_auto), "%s", path);
-    mkdir("/sd/config", 0775);
-    if (!s_auto[0]) {
-        unlink(AUTOSTART_FILE);
-    } else {
-        FILE *f = fopen(AUTOSTART_FILE, "w");
-        if (f) { fprintf(f, "%s\n", s_auto); fclose(f); }
-    }
+    s_auto_pending = false;
+    autostart_save();
     ESP_LOGI(TAG, "at boot: %s", s_auto[0] ? s_auto : "nothing");
     autostart_show();
     find_close();                       /* pick mode: back to Settings */
@@ -3994,8 +4012,7 @@ static void autostart_moved(const char *from_dir, const char *to_dir)
     char p[160];
     snprintf(p, sizeof(p), "%s%s", to_dir, s_auto + n);
     snprintf(s_auto, sizeof(s_auto), "%s", p);
-    FILE *f = fopen(AUTOSTART_FILE, "w");
-    if (f) { fprintf(f, "%s\n", s_auto); fclose(f); }
+    autostart_save();
     autostart_show();
 }
 
@@ -4045,9 +4062,11 @@ static void autostart_menu(void)
 /* home_start: the starting screen, if an app is set and may start */
 static void autostart_begin(void)
 {
-    autostart_load();
-    if (!s_auto[0]) return;
     struct stat st;
+    autostart_load();
+    autostart_show();                   /* Settings was built before a USB drive mounted */
+    s_auto_pending = s_auto[0] ? !strncmp(s_auto, "/usb", 4) && stat(s_auto, &st) != 0 : !bsp_sdcard_mounted();
+    if (!s_auto[0] || (s_auto_pending && esp_timer_get_time() < AUTOSTART_USB_US)) return;   /* autostart_look */
     esp_reset_reason_t why = esp_reset_reason();
     const char *skip = stat(s_auto, &st) != 0 ? "the app is not on the card"
                      : s_crash_box ? "the app crashed last time"
@@ -4081,6 +4100,20 @@ static void autostart_begin(void)
     s_auto_down_since = 0;
     s_auto_state = 1;
     ESP_LOGI(TAG, "at boot: %s in %d s unless held", s_auto, AUTOSTART_WAIT_US / 1000000);
+}
+
+/* A USB drive came: what autostart_begin waits for? Only just after the start, on an untouched home screen */
+static void autostart_look(void)
+{
+    if (!s_auto_pending) return;
+    if (esp_timer_get_time() < AUTOSTART_USB_US && !s_auto_state && !s_crash_box && !s_upd_box && s_map_step < 0 &&
+        lv_screen_active() == s_home && lx_app_state() == LX_APP_IDLE) {
+        autostart_begin();
+    } else {
+        s_auto_pending = false;             /* too late to start it; Settings shows it */
+        autostart_load();
+        autostart_show();
+    }
 }
 
 /* home_task, while the starting screen is up */
