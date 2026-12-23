@@ -2,6 +2,7 @@
 #pragma once
 
 #include "sdkconfig.h"
+#include "esp_heap_caps.h"
 /* PSRAM can be executed at its heap address (ESP32-S31): no second mapping. One would also be unsafe there: lines
  * still dirty under it when it is unmapped are written back to nowhere, a fatal PSRAM error */
 #if CONFIG_IDF_TARGET_ESP32S31
@@ -31,6 +32,18 @@ const papp_iface_hdr_t *lx_svc_find(uint32_t id, uint16_t min_version);
 
 /* Per-run bookkeeping */
 void     lx_svc_begin_run(void);
+
+/* Should an app stack that would fit internal RAM go to PSRAM? On the ESP32-S31 the launcher's Wi-Fi and Bluetooth run in the
+ * same internal RAM (Bluetooth takes ~65 KB when it starts), so app stacks leave that much alone. */
+static inline bool lx_stack_to_psram(uint32_t stack)
+{
+#if CONFIG_IDF_TARGET_ESP32S31
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < stack + 100 * 1024;
+#else
+    (void)stack;
+    return false;
+#endif
+}
 void     lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *leaked_files);
 void     lx_svc_request_exit(void);
 #define LX_FILE_BUF_SIZE (16 * 1024)

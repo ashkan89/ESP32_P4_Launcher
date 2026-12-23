@@ -19,6 +19,9 @@
 #include "lx_c6.h"
 #include "bsp.h"
 #include "esp_log.h"
+#if LX_BT_NATIVE
+/* the chip's own controller, in the dongle's place (lx_bt_native.c): no C6 */
+#else
 #include "esp_hosted_misc.h"
 #if __has_include("eh_host_feat_bt_mcu.h")
 /* esp_hosted 3.x: Bluedroid's HCI driver below is ours, on 3.x's raw HCI pipe to the C6 */
@@ -27,6 +30,7 @@
 #else
 #include "esp_hosted_bluedroid.h"
 #define LX_EH3 0
+#endif
 #endif
 #include "esp_bt_main.h"
 #include "freertos/FreeRTOS.h"
@@ -140,6 +144,7 @@ void lx_bt_post(void (*fn)(void *), void *arg)
     if (s_jobq) xQueueSend(s_jobq, &j, pdMS_TO_TICKS(100));
 }
 
+#if !LX_BT_NATIVE
 /* ── C6 controller ──────────────────────────────────────────────────────── */
 
 /* A C6 still on 1.x firmware (a Tab5 as it ships) starts its BLE controller at boot, keeps it on and
@@ -292,6 +297,12 @@ static void c6_down(void)
 #endif
     if (c6_switches_bt()) esp_hosted_bt_controller_disable();
 }
+#else
+static const esp_bluedroid_hci_driver_callbacks_t *s_host_cb;
+static const esp_bluedroid_hci_driver_operations_t k_c6_ops;
+static bool c6_up(volatile bool *abort) { (void)abort; s_c6_failed = true; return false; }
+static void c6_down(void) { }
+#endif
 
 /* ── Start / stop ───────────────────────────────────────────────────────── */
 
@@ -318,7 +329,8 @@ static int acquire_job(void *a)
         dongle = false;                 /* an unusable dongle: BLE runs on the C6 */
     }
     if (!dongle && !c6_up(q->abort)) return 0;
-    esp_err_t e = esp_bluedroid_attach_hci_driver(dongle ? lx_bt_usb_ops() : &k_c6_ops);
+    const esp_bluedroid_hci_driver_operations_t *ops = dongle ? lx_bt_usb_ops() : &k_c6_ops;
+    esp_err_t e = ops ? esp_bluedroid_attach_hci_driver(ops) : ESP_OK;   /* none: the chip's own controller */
     if (e == ESP_OK) e = esp_bluedroid_init();
     if (e == ESP_OK) {
         e = esp_bluedroid_enable();

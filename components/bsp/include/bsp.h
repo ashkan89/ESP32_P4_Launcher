@@ -82,6 +82,8 @@ void      bsp_display_backlight(int percent);   /* 0 = off                    */
  * off, wait_flip / wait_vsync return at once / after a frame time. Optional: ESP_ERR_NOT_SUPPORTED
  * on boards that don't have it. */
 esp_err_t bsp_display_scanout(bool on);
+int       bsp_display_underruns(void);         /* times the scan-out ran out of pixels since the start (the picture jumps);
+                                                * -1: this board does not count them */
 
 /* ── Touch ─────────────────────────────────────────────────────────────────
  * Points are reported in landscape coordinates (the same frame lx_canvas and

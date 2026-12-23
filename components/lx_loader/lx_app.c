@@ -535,7 +535,8 @@ static esp_err_t start_loaded_app(app_t *a, const char *path, int argc, const ch
 {
     const papp_manifest_t *mf = app_manifest(a);
     uint32_t stack = (mf && mf->main_stack) ? mf->main_stack : DEFAULT_STACK;
-    bool psram_stack = stack > MAX_INTERNAL_STACK || (mf && (mf->flags & PAPP_MF_STACK_PSRAM));
+    bool psram_stack = stack > MAX_INTERNAL_STACK || (mf && (mf->flags & PAPP_MF_STACK_PSRAM)) ||
+                       lx_stack_to_psram(stack);
     if (mf) ESP_LOGI(TAG, "app '%s' (%s) v%s, stack %lu (%s)", mf->name, mf->id, mf->version,
                      (unsigned long)stack, psram_stack ? "PSRAM" : "internal");
 

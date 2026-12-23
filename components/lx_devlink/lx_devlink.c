@@ -353,6 +353,7 @@ static void h_info(uint16_t seq)
         jcat(&j, ",\"touch\":");
         jstr(&j, touch);
     }
+    if (bsp_display_underruns() >= 0) jcat(&j, ",\"lcd_underruns\":%d", bsp_display_underruns());
     jcat(&j, ",\"caps\":%lu,\"display\":[%u,%u],\"sd\":%s,\"sd_bits\":%d,\"sd_1bit\":%s,\"uptime_ms\":%lld,"
              "\"free_internal\":%u,\"total_internal\":%u,\"min_internal\":%u,\"largest_fast\":%u,\"free_psram\":%u,\"largest_psram\":%u,\"app_state\":\"%s\",\"app\":",
          (unsigned long)b->caps, b->display_w, b->display_h, bsp_sdcard_mounted() ? "true" : "false",

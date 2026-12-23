@@ -171,7 +171,7 @@ static papp_thread_t *thrd_create(const papp_thread_cfg_t *cfg, papp_thread_fn_t
     uint32_t stack = c.stack_size ? c.stack_size : DEFAULT_STACK;
     if (stack < MIN_STACK) stack = MIN_STACK;
     stack = (stack + 15) & ~15u;
-    bool psram = stack > MAX_INTERNAL_STACK || (c.flags & PAPP_THREAD_STACK_PSRAM);
+    bool psram = stack > MAX_INTERNAL_STACK || (c.flags & PAPP_THREAD_STACK_PSRAM) || lx_stack_to_psram(stack);
     UBaseType_t prio = s_prio[c.prio <= PAPP_PRIO_HIGH ? c.prio : PAPP_PRIO_NORMAL];
     BaseType_t core = (c.core == 0 || c.core == 1) ? c.core : tskNO_AFFINITY;
 

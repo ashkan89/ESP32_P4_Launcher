@@ -29,7 +29,9 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 | SD card | pins checked with the schematic, not tried with a card; without one, apps, setup and the Wi-Fi network live on a USB drive |
 | Microphone | not tried |
 | Ethernet (IP101) | works: 29 Mbit/s down, 46-63 up, HTTPS 15 down; used before Wi-Fi |
-| Bluetooth, ESP-NOW, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
+| Bluetooth LE for apps | works: `ble_test` as central and as peripheral against a P4 board, all checks pass; Wi-Fi beside it too |
+| Bluetooth speaker, Bluetooth gamepads | built in (same code as with a USB dongle on the P4), not tried with a device |
+| ESP-NOW, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
 
 ## What differs from the P4
 
@@ -48,16 +50,25 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
   free. `eth_ip101/CMakeLists.txt` points that at PSRAM (P4 boards too); the low point is now ~37 KB with the USB drive
   busy as well (one run showed 8 KB, not explained or seen again). Open: a USB drive stopped answering ("Transfer
   failed: Status 3") around the time the cable was first plugged in, cured by a restart; DevLink `get` sometimes loses
-  its reply while the network is busy; going back to Wi-Fi when the cable is pulled is not tried.
+  its reply while the network is busy. Pulling the cable puts the board back on Wi-Fi, DNS included.
 - The Wi-Fi and Bluetooth radio is in the chip: no esp_hosted, `lx_native_radio.c` answers for the C6 calls.
+- Bluetooth: `lx_bt_native.c` puts the chip's own dual-mode controller where the P4 has a USB dongle (`LX_BT_NATIVE`), so
+  apps, speaker and gamepads share one stack. Wi-Fi goes into modem sleep while Bluetooth is on (the two share the radio)
+  and back to full power after it.
+- Internal RAM is the tight part: 116-120 KB free at the home screen, and Bluetooth takes ~66 KB while it runs. An app with
+  Bluetooth, Wi-Fi and three threads once went down to 35 bytes. Hence: plain `malloc` from 2 KB goes to PSRAM (16 KB on the
+  P4), fewer Wi-Fi and Bluetooth buffers, no radio sleep code in IRAM, and app stacks go to PSRAM when they would leave less
+  than 100 KB (`lx_stack_to_psram`). The same app now keeps 30-37 KB. `min_internal` in `info` reads far too low here (IDF
+  adds up each heap region's own minimum): poll `free_internal` instead.
+- After one JTAG reset (of ~25) the board ran but DevLink got no bytes over USB; the next reset cured it. Not explained.
 - IDF 6: `json` and `usb` are managed components, mbedTLS 4 (PSA random numbers, private `sha256.h`: `lx_sha256.h`). The
   stock USB host claims whole interfaces only (`claim_endpoint` in lx_svc_usbh.c falls back to that).
 
 ## Display and PSRAM bandwidth
 
 The RGB panel is scanned out of PSRAM all the time. When an app draws (PPA and CPU writes) the scan-out can run dry: the
-picture jumps, and the driver logs `lcd.rgb: LCD underrun` from its interrupt, on the UART and into the USB link, where it
-breaks DevLink replies (a failing `papp_dev.py shot` is the symptom).
+picture jumps. IDF logs `LCD underrun` from its interrupt, also into the USB link, where it broke DevLink replies; the launcher
+counts them instead (`rgb_underrun.h`): `lcd_underruns` in `papp_dev.py info`.
 
 The cure is `mem_arb_req0_pri` in the PSRAM controller (SPIMEM2, 0x2050203C bit 10): reads before writes. IDF 6.1.1 has a
 function for it but compiles it in for later chips only; on our v0.0 chip the bit works. Set in `board_display.c`.
@@ -68,6 +79,18 @@ Underruns in 5 s with Sprite Demo, alone / plus constant screen reads:
 | 43 MHz (50 Hz) | no | 0-4 / 42-73 |
 | 43 MHz (50 Hz) | yes | 0 / 0 |
 | 34 MHz (40 Hz, in use) | yes | 0 / 0 |
+
+Stress runs of 2026-12-23 (34 MHz; full-screen drawing at 1024x600, counted with `lcd_underruns`):
+
+| Load beside the drawing | Time | Underruns |
+|---|---|---|
+| none / 12 scaled sprites / sprites + sound + BLE scan / sprites + download + BLE scan | 40-60 s each | 0 |
+| download + USB writes and reads + sound + BLE scan | 180 s | 0 |
+| the same + sprites | 180 s | 0 |
+| sprites + download + sound + BLE scan + 1 MB memory copies without pause | 600 s | 0 |
+| all of it, copies and USB together | 180 / 180 / 120 s | 1 / 2 / 1 |
+| the same without Bluetooth and sound | 90 s | 2 |
+| check of the counter: that load with "reads first" off | 20 s | 75 |
 
 34 MHz, the timings and the 64-byte DMA burst are those of Guition's own demos (JC1060F570C_I_W_Y.zip). PPA bursts are 32
 bytes (`LX_PPA_BURST`); with 128 there were far more underruns. The interconnect's QoS priority changed nothing. Guition also runs

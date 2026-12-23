@@ -368,6 +368,24 @@ static void on_sta_start_stop(void *arg, esp_event_base_t base, int32_t id, void
     s_sta_up = true;
 }
 
+static volatile bool s_bt_on;       /* the chip's Bluetooth controller runs (lx_net_bt_on) */
+
+#if CONFIG_IDF_TARGET_ESP32S31
+static void wifi_ps_apply(void)
+{
+    esp_err_t e = esp_wifi_set_ps(s_bt_on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    if (e != ESP_OK && e != ESP_ERR_WIFI_NOT_INIT) ESP_LOGW(TAG, "Wi-Fi power save: %s", esp_err_to_name(e));
+}
+#endif
+
+void lx_net_bt_on(bool on)
+{
+    s_bt_on = on;
+#if CONFIG_IDF_TARGET_ESP32S31
+    wifi_ps_apply();
+#endif
+}
+
 /* esp_wifi_start + the board's transmit power cap (bsp_wifi_max_tx_qdbm: the Tab5's supply dips at full power) */
 static esp_err_t wifi_start(void)
 {
@@ -379,10 +397,10 @@ static esp_err_t wifi_start(void)
      * faster than over 802.11ax in all 5 rounds, by 10% to 170%. Measure again with a newer IDF or chip. */
     if (e == ESP_OK) esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
 #endif
-#if CONFIG_IDF_TARGET_ESP32S31 && !CONFIG_BT_ENABLED
+#if CONFIG_IDF_TARGET_ESP32S31
     /* Wi-Fi in the chip: IDF starts it in modem sleep, where packets wait at the access point for the next beacon
-     * (~100 ms). Bluetooth on the same radio needs that sleep: esp_wifi aborts without it. */
-    if (e == ESP_OK) esp_wifi_set_ps(WIFI_PS_NONE);
+     * (~100 ms). Bluetooth on the same radio needs that sleep: esp_wifi aborts without it (lx_net_bt_on). */
+    if (e == ESP_OK) wifi_ps_apply();
 #endif
     int cap = bsp_wifi_max_tx_qdbm();
     if (e == ESP_OK && cap > 0) {

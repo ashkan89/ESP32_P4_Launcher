@@ -112,6 +112,12 @@ esp_err_t bsp_display_init(void)
     return ESP_OK;
 }
 
+/* esp_lcd's interrupt calls this instead of printing (rgb_underrun.h, CMakeLists.txt): its message from the
+ * interrupt went into the USB link too and broke DevLink replies. papp_dev.py info: "lcd_underruns" */
+static volatile int s_underruns;
+void IRAM_ATTR lx_lcd_underrun(void) { s_underruns = s_underruns + 1; }
+int bsp_display_underruns(void) { return s_underruns; }
+
 int bsp_display_fb_count(void) { return s_panel ? NUM_FBS : 0; }
 
 uint16_t *bsp_display_fb(int index)

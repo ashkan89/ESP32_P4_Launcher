@@ -22,7 +22,7 @@
 #include "esp_attr.h"
 #include "sdkconfig.h"
 
-#if LX_BT_BLUEDROID
+#if LX_BT_BLUEDROID && !LX_BT_NATIVE     /* the chip's own controller: lx_bt_native.c */
 
 #include <stdio.h>
 #include "esp_timer.h"

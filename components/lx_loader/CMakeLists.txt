@@ -4,7 +4,7 @@ else()
     set(hosted_component espressif__esp_hosted)
 endif()
 idf_component_register(
-    SRCS "lx_app.c" "lx_services.c" "lx_svc_disp.c" "lx_svc_audio.c" "lx_svc_mic.c" "lx_svc_usb_mic.c" "lx_svc_input.c" "lx_svc_thrd.c" "lx_svc_ui.c" "lx_svc_net.c" "lx_svc_ble.c" "lx_svc_ble_bd.c" "lx_bt.c" "lx_bt_usb.c" "lx_bt_speaker.c" "lx_bt_pads.c" "lx_bt_testpad.c" "lx_lpram.c" "lx_svc_usbh.c" "lx_svc_pwr.c" "lx_svc_irq.c" "lx_svc_codec.c" "lx_svc_cam.c" "lx_mp4.c" "lx_demux.c" "lx_svc_espn.c"
+    SRCS "lx_app.c" "lx_services.c" "lx_svc_disp.c" "lx_svc_audio.c" "lx_svc_mic.c" "lx_svc_usb_mic.c" "lx_svc_input.c" "lx_svc_thrd.c" "lx_svc_ui.c" "lx_svc_net.c" "lx_svc_ble.c" "lx_svc_ble_bd.c" "lx_bt.c" "lx_bt_usb.c" "lx_bt_native.c" "lx_bt_speaker.c" "lx_bt_pads.c" "lx_bt_testpad.c" "lx_lpram.c" "lx_svc_usbh.c" "lx_svc_pwr.c" "lx_svc_irq.c" "lx_svc_codec.c" "lx_svc_cam.c" "lx_mp4.c" "lx_demux.c" "lx_svc_espn.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES papp_abi esp_mm
@@ -12,8 +12,11 @@ idf_component_register(
 )
 
 if(IDF_TARGET STREQUAL "esp32s31")
-    # Bluetooth on the chip's own controller is not ported yet: no LX_BT_*, so lx_bt.h's stubs and no BLE interface
+    # Bluetooth on the chip's own dual-mode controller (lx_bt_native.c)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_HOSTED_MAJOR=0)
+    if(CONFIG_BT_BLUEDROID_ENABLED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_BT_BLUEDROID=1 LX_BT_NATIVE=1)
+    endif()
     return()
 endif()
 

@@ -20,7 +20,7 @@ bool lx_bt_app_holds(void);                         /* an app has the stack (its
 enum { LX_BT_BLE_APP, LX_BT_BLE_PADS, LX_BT_BLE_SCAN, LX_BT_BLE_TEST, LX_BT_BLE_N };
 void lx_bt_ble_handlers(int slot, esp_gap_ble_cb_t gap, esp_gattc_cb_t gattc);
 
-/* lx_bt_usb.c */
+/* lx_bt_usb.c; on a chip with its own dual-mode controller (LX_BT_NATIVE) lx_bt_native.c has these */
 void lx_bt_usb_init(void);                          /* registers the USB host client */
 bool lx_bt_usb_present(void);
 const char *lx_bt_usb_name(void);

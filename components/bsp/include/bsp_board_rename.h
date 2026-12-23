@@ -25,6 +25,7 @@
 #define bsp_display_wait_flip BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_display_wait_flip)
 #define bsp_display_backlight BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_display_backlight)
 #define bsp_display_scanout BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_display_scanout)
+#define bsp_display_underruns BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_display_underruns)
 #define bsp_touch_init BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_touch_init)
 #define bsp_touch_read BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_touch_read)
 #define bsp_touch_describe BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_touch_describe)

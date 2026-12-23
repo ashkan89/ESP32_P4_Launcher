@@ -4,7 +4,8 @@
  * gamepads (lx_bt_pads.c).
  *
  * Controller: a USB Bluetooth dongle when one is plugged in (dual mode: BLE and Classic), else the
- * C6 over esp_hosted (BLE only). The choice is made when the stack starts; it stops when the last
+ * C6 over esp_hosted (BLE only). The ESP32-S31's own dual-mode controller counts as a dongle that is
+ * always there (lx_bt_native.c). The choice is made when the stack starts; it stops when the last
  * user lets go, or when the dongle it runs on is pulled out. Start and stop run on the "lx_bt" task
  * (internal stack: Bluedroid and NVS must not run on a PSRAM stack).
  *
