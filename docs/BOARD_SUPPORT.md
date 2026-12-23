@@ -11,7 +11,7 @@ below must be on the board itself:
 
 | | Requirement | Why |
 |---|---|---|
-| SoC | ESP32-P4 | the launcher and every app are built for it |
+| SoC | ESP32-P4 (the ESP32-S31 is in preview, see below) | the launcher and every app are built for it |
 | Memory | 32 MB PSRAM, 16 MB flash | apps load into PSRAM (GBA, Quake, Duke3D need most of it); two launcher slots for updates |
 | Display | built-in MIPI-DSI panel, 320×480 or larger, with touch | the browser, the menus and touch apps need it |
 | Wi-Fi | an ESP32-C6 (or another esp_hosted co-processor) wired to the P4 | the Store, Settings → Update, network time, Wi-Fi and BLE apps |
@@ -27,12 +27,13 @@ Not supported:
 - **Boards without Wi-Fi.** Without it there is no Store, no updates and no network apps, and the board would
   need its own instructions for everything. Supporting it would mean a second way to install and update.
 
-## Two levels
+## Levels
 
 | Level | Meaning | Boards today |
 |---|---|---|
 | **Supported** | Built into every release and tested on the board before each one | Guition ESP32-P4 4.3" (`guition_p4_43`, and `guition_p4_43_v3` for v3.x chips), Guition JC1060P470C 7" (`guition_p4_7`, and `guition_p4_7_v3` for v3.x chips), M5Stack Tab5 (`m5stack_tab5`) |
 | **Community** | Built into every release; tested by the person who owns the board, who confirms each release or says it broke | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (`waveshare_p4_35`), Elecrow All-in-one Starter Kit for ESP32-P4 (`elecrow_p4_aio`, not tested yet), Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (`waveshare_p4_7b`, from Mallow's port, not tested by us) |
+| **Preview** | A port in progress, built into releases from 0.53.0; what is missing or untested is in its document | Guition JC1060F570C 7" with an ESP32-S31 (`guition_s31_7`, [PORT_ESP32_S31.md](PORT_ESP32_S31.md)) |
 
 A community board that nobody tests for three releases in a row is marked "not tested" in the release notes,
 and is removed if it breaks and no one with the board can fix it.

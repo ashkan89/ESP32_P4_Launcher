@@ -32,7 +32,7 @@ ESP32-P4 can really do!**
 
 | Launcher version | App ABI | Toolchain | Boards |
 |---|---|---|---|
-| 0.52.1 | 2.0-preview | ESP-IDF v5.5.6 | Guition ESP32-P4 4.3" and JC1060P470C 7" (chip v1.x or v3.x), M5Stack Tab5, Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 and -7B, Elecrow All-in-one Starter Kit. Details: [Hardware](#hardware); which boards qualify: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPORT.md) |
+| 0.53.0 | 2.0-preview | ESP-IDF v5.5.6 (ESP32-S31: v6.1.1) | Guition ESP32-P4 4.3" and JC1060P470C 7" (chip v1.x or v3.x), M5Stack Tab5, Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 and -7B, Elecrow All-in-one Starter Kit; preview: Guition JC1060F570C 7" (ESP32-S31). Details: [Hardware](#hardware); which boards qualify: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPORT.md) |
 
 > **Status: active development.** The ABI is a preview and may still change. Everything below describes
 > what exists in the code today. What could come next is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -238,8 +238,9 @@ boards are tested by their owners. Which boards can be added, and how: [docs/BOA
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `waveshare_p4_35` | 320×480 | v3.x | community |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-7B | `waveshare_p4_7b` | 1024×600 EK79007 | v1.x | community, not tested by us ([docs](docs/PORT_WAVESHARE_7B.md)) |
 | Elecrow All-in-one Starter Kit for ESP32-P4 | `elecrow_p4_aio` | 1024×600 EK79007; camera, Ethernet | v1.x | community, not tested yet ([docs](docs/PORT_ELECROW_AIO.md)) |
+| Guition JC1060F570C 7" (**ESP32-S31**) | `guition_s31_7` | 1024×600 RGB; RJ45 Ethernet, Wi-Fi and Bluetooth in the chip | S31 v0.0 | preview, [see below](#the-esp32-s31-board-preview) |
 
-All of them have an ESP32-P4 (two RISC-V cores at 360 MHz, 400 MHz on v3.x chips), 32 MB PSRAM, 16 MB flash, a
+All but the last have an ESP32-P4 (two RISC-V cores at 360 MHz, 400 MHz on v3.x chips), 32 MB PSRAM, 16 MB flash, a
 MIPI-DSI touch screen, a microSD slot, a USB host port, sound, and an ESP32-C6 for Wi-Fi (and Bluetooth LE).
 
 **One image per chip family.** Since 0.48 a release builds one launcher per family and gives each board a copy
@@ -250,6 +251,20 @@ with its name in it; the launcher picks the board's drivers when it starts:
 | `p4v1_sdio` (chip v1.x, C6 over SDIO) | Guition 4.3", Guition 7", M5Stack Tab5, Waveshare 7B |
 | `p4v3_sdio` (chip v3.x, C6 over SDIO) | Guition 4.3" v3, Guition 7" v3, Waveshare 3.5" |
 | `elecrow_p4_aio` (C6 over SPI) | Elecrow All-in-one |
+
+### The ESP32-S31 board (preview)
+
+The Guition JC1060F570C (JC1060F570C-I-W-Y) is the first board with another chip. It runs the same apps as the P4
+boards, from the same card, and works without an SD card too: everything can live on a USB drive. Bluetooth gamepads
+need no dongle. It is a **preview**: tested on one board, and some things differ:
+
+- 16 MB PSRAM instead of 32: the largest games don't fit (10 of 32 Neo Geo games tried; the emulator says so). Bluetooth takes
+  about 69 KB of the fast internal memory while it is on: switch it off on the Bluetooth screen when an app needs that.
+- Wi-Fi is slow, 2-5 Mbit/s at our desk: the antenna sits behind the display. The Ethernet socket is much faster.
+- Not there yet: camera, ESP-NOW, battery level, free header pins for apps, the board as a USB device or USB SD drive.
+- After flashing over USB, press **RESET** (or unplug the board): until then the screen stays dark.
+
+Details and measurements: [docs/PORT_ESP32_S31.md](docs/PORT_ESP32_S31.md).
 
 Retired: the Waveshare ESP32-P4 Module dev kit with a Raspberry Pi Touch Display (`waveshare_p4_rpi_dsi`). A dev
 kit takes many DSI panels and one image can't know which is connected, so 0.30.0 is its last release image. Its
@@ -277,12 +292,13 @@ have) and a USB cable for the board's USB-Serial-JTAG port.
    | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `launcher_waveshare_p4_35_full.bin` |
    | Elecrow All-in-one Starter Kit for ESP32-P4 (not tested yet) | `launcher_elecrow_p4_aio_full.bin` |
    | Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (not tested by us) | `launcher_waveshare_p4_7b_full.bin` |
+   | Guition JC1060F570C 7" with an ESP32-S31 (preview) | `launcher_guition_s31_7_full.bin` |
 
    A full image holds the bootloader, partition table and launcher, so it goes to address 0. The files
    without `_full` are only the launcher, for Settings → Update.
 2. Connect the board and open Espressif's **ESP Tool** page: <https://espressif.github.io/esptool-js/>
 3. Under **Program**, click **Connect** and pick the board's port in the browser's list
-   (on Windows it shows as a USB Serial Device or USB JTAG). The log then shows the chip, ESP32-P4.
+   (on Windows it shows as a USB Serial Device or USB JTAG). The log then shows the chip, ESP32-P4 (or ESP32-S31).
    If it can't connect, hold the board's BOOT button, press RESET, release BOOT and try again.
 4. In the file table, change **Flash Address** from `0x1000` to **`0x0`** and choose the `_full.bin` file.
    Leave Flash Mode, Frequency and Size as they are.
@@ -315,6 +331,9 @@ The same in a terminal, if you have esptool:
 ```bash
 esptool.py --chip esp32p4 -p COMx write_flash 0x0 launcher_guition_p4_43_full.bin
 ```
+
+For the ESP32-S31 board use a current esptool (tested with 5.7.0) and `--chip esp32s31`:
+`esptool --chip esp32s31 -p COMx write-flash 0x0 launcher_guition_s31_7_full.bin`, then press RESET.
 
 **Which chip do I have?** Newer Guition 4.3" and 7" boards carry a rev v3.x ESP32-P4. An image runs on one
 chip generation only, so these have their own image. On the ESP Tool page, the log after **Connect**
@@ -404,7 +423,7 @@ hand too, under Installed, and can remove any of them.
 Settings → Update downloads the newest GitHub release for this board, or copy a launcher image to
 `/sd/update/launcher.bin` (or `/usb/update/launcher.bin` on a USB drive) and restart: one you built and named
 for the board with `tools/board_image.py`, or your board's from a release (`lx_g43.bin` 4.3", `lx_g43v3.bin` 4.3" v3, `lx_g7.bin` 7",
-`lx_g7v3.bin` 7" v3, `lx_tab5.bin` Tab5, `lx_w35.bin` Waveshare 3.5", `lx_w7b.bin` Waveshare 7B, `lx_eaio.bin` Elecrow; releases up to 0.47.1 named them like the built ones).
+`lx_g7v3.bin` 7" v3, `lx_tab5.bin` Tab5, `lx_w35.bin` Waveshare 3.5", `lx_w7b.bin` Waveshare 7B, `lx_eaio.bin` Elecrow, `lx_s31g7.bin` Guition S31; releases up to 0.47.1 named them like the built ones).
 The home screen offers the update, and a board refuses another board's image. A new version has to run for 10 seconds to be kept. If it crashes first, the board returns
 to the previous version and says so.
 

@@ -7,7 +7,8 @@ and writes latest.json next to them, then prints the gh command that publishes t
 
 Every board under boards/ (but the RETIRED ones) whose image is built at the current version goes in:
 guition_p4_43 from launcher/build/launcher.bin, any other <id> from
-launcher/build_<id>/launcher_<id>.bin (idf.py -B build_<id> -DLX_BOARD=<id> build).
+launcher/build_<id>/launcher_<id>.bin (idf.py -B build_<id> -DLX_BOARD=<id> build). An ESP32-S31 board comes
+from launcher_s31/build (its own project, ESP-IDF 6.1.1: docs/PORT_ESP32_S31.md).
 
 Each board also gets launcher_<id>_full.bin: bootloader, partition table and launcher in one
 file for a first install at address 0 (esptool or the ESP Tool web page).
@@ -75,7 +76,7 @@ OLD_LAUNCHER_BOARDS = {"guition_p4_43", "guition_p4_43_v3", "guition_p4_7", "gui
 # A new board needs one here; the same short names as the BSP prefixes (bsp_board_rename.h)
 SHORT = {"guition_p4_43": "g43", "guition_p4_43_v3": "g43v3", "guition_p4_7": "g7", "guition_p4_7_v3": "g7v3",
          "m5stack_tab5": "tab5", "waveshare_p4_7b": "w7b", "waveshare_p4_35": "w35", "elecrow_p4_aio": "eaio",
-         "waveshare_p4_rpi_dsi": "wrpi"}
+         "waveshare_p4_rpi_dsi": "wrpi", "guition_s31_7": "s31g7"}
 OLD_SLOT = 0x300000
 FIRST_BIG = "0.38.0"             # the first launcher that moves itself and reads "boards_big"
 
@@ -84,12 +85,21 @@ def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v))
 
 
+def chip_of(board):
+    """esp32p4, esp32s31: CONFIG_IDF_TARGET in the board's sdkconfig.board (none there = the P4)"""
+    cfg = open(os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
+    m = re.search(r'^CONFIG_IDF_TARGET="(\w+)"', cfg, re.M)
+    return m.group(1) if m else "esp32p4"
+
+
 def image_of(board):
     """(the board's own build image, the name of its update image in the release)"""
     built = "launcher.bin" if board == FIRST else f"launcher_{board}.bin"
     folder = "build" if board == FIRST else f"build_{board}"
     if board not in SHORT:
         raise SystemExit(f"{board}: no short release name, add it to SHORT in tools/make_release.py")
+    if chip_of(board) == "esp32s31":
+        return os.path.join(ROOT, "launcher_s31", "build", built), f"lx_{SHORT[board]}.bin"
     return os.path.join(ROOT, "launcher", folder, built), f"lx_{SHORT[board]}.bin"
 
 
@@ -118,6 +128,20 @@ def merge_full(build_dir, app_name, app_path, out_path):
             args += l
     subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin", "-o",
                     os.path.abspath(out_path)] + args, cwd=build_dir, check=True, stdout=subprocess.DEVNULL)
+
+
+def merge_plain(build_dir, out_path):
+    """The same without esptool (the P4 builds' esptool 4 doesn't know the S31): the build's files at their
+    addresses, 0xFF between. The bootloader's flash settings are the build's own already."""
+    img = bytearray()
+    for l in (l.split() for l in open(os.path.join(build_dir, "flash_args"))):
+        if len(l) == 2 and l[0].startswith("0x"):
+            at = int(l[0], 16)
+            if at < len(img):
+                raise SystemExit(f"{build_dir}: flash_args overlap at {at:#x}")
+            img += b"\xff" * (at - len(img)) + open(os.path.join(build_dir, l[1]), "rb").read()
+    with open(out_path, "wb") as f:
+        f.write(img)
 
 
 def main():
@@ -174,9 +198,12 @@ def main():
                 continue
             shutil.copyfile(path, os.path.join(args.out, name))
             # flash_args = the build's own addresses and files (bootloader, partition table, otadata, app)
-            subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin",
-                            "-o", os.path.abspath(os.path.join(args.out, full)), "@flash_args"],
-                           cwd=os.path.dirname(path), check=True, stdout=subprocess.DEVNULL)
+            if chip_of(board) != "esp32p4":
+                merge_plain(os.path.dirname(path), os.path.join(args.out, full))
+            else:
+                subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin",
+                                "-o", os.path.abspath(os.path.join(args.out, full)), "@flash_args"],
+                               cwd=os.path.dirname(path), check=True, stdout=subprocess.DEVNULL)
         files.append(name)
         files.append(full)
         boards[board] = {
