@@ -46,6 +46,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lx_sha256.h"
+#include "lx_cfg.h"
 
 static const char *TAG = "lx_appstore";
 
@@ -54,8 +55,6 @@ static const char *TAG = "lx_appstore";
 #define CATALOGUE_MAX (256 * 1024)     /* apps.json, read into PSRAM: 56 KB with 79 apps */
 #define CHUNK         8192
 #define MAX_FOLDERS   8
-#define GAMEPADS_FILE "/sd/config/gamepads.txt"
-#define PADS_DIR      "/sd/config/pads"
 #define NEOGEO_DIR    "/sd/roms/neogeo"
 #define GAMENAMES_FILE NEOGEO_DIR "/gamenames.txt"
 #define MAX_CODECS    4
@@ -367,7 +366,10 @@ static void data_files_sync(cJSON *j)
 {
     parse_codecs(j);
     for (int i = 0; i < s_ncodecs; i++) codec_sync(i, true, false);
-    s_pads_updated = data_sync(cJSON_GetObjectItem(j, "gamepads"), GAMEPADS_FILE, "gamepad database");
+    char cfg[LX_CFG_PATH];              /* the SD card, else a USB drive */
+    if (!lx_cfg_path("gamepads.txt", true, cfg, sizeof(cfg))) return;
+    s_pads_updated = data_sync(cJSON_GetObjectItem(j, "gamepads"), cfg, "gamepad database");
+    if (!lx_cfg_path("pads", true, cfg, sizeof(cfg))) return;
     cJSON *pic;
     bool made = false;
     cJSON_ArrayForEach(pic, cJSON_GetObjectItem(j, "pads")) {
@@ -377,9 +379,9 @@ static void data_files_sync(cJSON *j)
         for (size_t i = 0; ok && i < len; i++)          /* a plain name: no path */
             ok = (n[i] >= 'a' && n[i] <= 'z') || (n[i] >= '0' && n[i] <= '9') || n[i] == '_' || n[i] == '.';
         if (!ok || (strcmp(n + len - 4, ".png") && strcmp(n + len - 4, ".txt"))) continue;
-        if (!made) mkdir(PADS_DIR, 0775), made = true;
-        char path[64];
-        snprintf(path, sizeof(path), PADS_DIR "/%s", n);
+        if (!made) mkdir(cfg, 0775), made = true;
+        char path[LX_CFG_PATH + 41];
+        snprintf(path, sizeof(path), "%s/%s", cfg, n);
         data_sync(pic, path, n);
     }
     struct stat st;

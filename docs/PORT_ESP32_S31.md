@@ -30,7 +30,7 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 | Microphone | not tried |
 | Ethernet (IP101) | works: 29 Mbit/s down, 46-63 up, HTTPS 15 down; used before Wi-Fi |
 | Bluetooth LE for apps | works: `ble_test` as central and as peripheral against a P4 board, all checks pass; Wi-Fi beside it too |
-| Bluetooth gamepads | an 8BitDo Ultimate 2C (BLE) works; the list is saved on the SD card, else on the USB drive (/usb/config) |
+| Bluetooth gamepads | an 8BitDo Ultimate 2C (BLE) works; the list is saved on the SD card, else on the USB drive (/usb/config), and so are button mappings, the shared database and pictures, and "Show FPS". Still SD only: "At boot" app, DevLink over the network |
 | Bluetooth speaker | built in (same code as with a USB dongle on the P4), not tried with a device; saved like the gamepads |
 | ESP-NOW, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
 

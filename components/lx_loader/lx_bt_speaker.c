@@ -40,7 +40,7 @@
 
 static const char *TAG = "lx_bt_spk";
 
-#define CFG_FILE    "bt_speaker.txt"      /* in /sd/config, or on a USB drive: lx_bt_cfg_path */
+#define CFG_FILE    "bt_speaker.txt"      /* in /sd/config, or on a USB drive: lx_cfg_path */
 #define RETRY_MS   10000        /* timer tick; calls are whole ticks apart */
 #define PAGE_LONG  0x2000       /* page timeout, 0.625 ms slots: 5.12 s, nothing else connected */
 #define PAGE_SHORT 0x1000       /* 2.56 s: a controller is connected */
@@ -85,8 +85,8 @@ static void start_job(void *a);
 
 static void cfg_save(void)
 {
-    char path[40];
-    bool found = lx_bt_cfg_path(CFG_FILE, s_saved, path, sizeof(path));
+    char path[LX_CFG_PATH];
+    bool found = lx_cfg_path(CFG_FILE, s_saved, path, sizeof(path));
     if (!s_saved) {
         if (found) remove(path);
         return;
@@ -100,8 +100,8 @@ static void cfg_save(void)
 
 static void cfg_load(void)
 {
-    char path[40];
-    FILE *f = lx_bt_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
+    char path[LX_CFG_PATH];
+    FILE *f = lx_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
     if (!f) return;
     char line[96];
     unsigned a[6];

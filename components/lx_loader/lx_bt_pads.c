@@ -41,7 +41,7 @@
 
 static const char *TAG = "lx_bt_pad";
 
-#define CFG_FILE    "bt_pads.txt"      /* in /sd/config, or on a USB drive: lx_bt_cfg_path */
+#define CFG_FILE    "bt_pads.txt"      /* in /sd/config, or on a USB drive: lx_cfg_path */
 #define TICK_MS     2000
 #define PAIR_MS     40000   /* from the connect request: a DualShock 4 answered after 25 s */
 #define SETUP_MS    20000       /* BLE: encryption + reading the pad's HID service */
@@ -116,8 +116,8 @@ static const char *addr_str(const uint8_t *a)
 
 static void cfg_save(void)
 {
-    char path[40];
-    bool found = lx_bt_cfg_path(CFG_FILE, s_nsaved > 0, path, sizeof(path));
+    char path[LX_CFG_PATH];
+    bool found = lx_cfg_path(CFG_FILE, s_nsaved > 0, path, sizeof(path));
     if (!s_nsaved) {
         if (found) remove(path);
         return;
@@ -133,8 +133,8 @@ static void cfg_save(void)
 
 static void cfg_load(void)
 {
-    char path[40];
-    FILE *f = lx_bt_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
+    char path[LX_CFG_PATH];
+    FILE *f = lx_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
     if (!f) return;
     char line[96];
     unsigned a[6];

@@ -7,6 +7,7 @@
  * Also the in-game overlay: HOME asks for it, and the app's next present opens
  * it on the app's own task, so the game is frozen while it shows.
  */
+#include "lx_cfg.h"
 #include "lx_services.h"
 #include "lx_app.h"
 #include <string.h>
@@ -136,16 +137,18 @@ static int s_shot_in;                   /* presents until the screenshot */
 static volatile bool s_touch_ours;      /* a touch was made on a launcher screen */
 
 /* "Show FPS" is kept as a file (a flash write isn't allowed here: this runs on the app's thread) */
-#define FPS_FILE "/sd/config/show_fps.txt"
+#define FPS_FILE "show_fps.txt"
 
 static void lx_overlay_fps_save(bool on)
 {
     lx_comp_set_fps(on);
+    char path[LX_CFG_PATH];
+    if (!lx_cfg_path(FPS_FILE, on, path, sizeof(path))) return;
     if (on) {
-        FILE *f = fopen(FPS_FILE, "w");
+        FILE *f = fopen(path, "w");
         if (f) { fputs("1\n", f); fclose(f); }
     } else {
-        unlink(FPS_FILE);
+        unlink(path);
     }
 }
 
@@ -154,7 +157,8 @@ void lx_overlay_reset(void)
     s_ovl_req = s_ovl_open = false;
     s_shot_in = 0;
     s_touch_ours = false;
-    lx_comp_set_fps(access(FPS_FILE, F_OK) == 0);
+    char path[LX_CFG_PATH];
+    lx_comp_set_fps(lx_cfg_path(FPS_FILE, false, path, sizeof(path)) && access(path, F_OK) == 0);
 }
 
 /* A launcher screen over the app (the pause menu, a UI call) holds only the

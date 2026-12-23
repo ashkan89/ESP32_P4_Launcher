@@ -22,23 +22,24 @@
  * /sd/config/gamepads_mine.txt  written by Settings -> Map controller; wins
  * /sd/config/gamepads.txt       the shared database (SDcard/config/gamepads.txt
  *                               in the repository, updated by the Store)
+ * Without an SD card both are in /config on a USB drive.
  */
 #include "lx_input.h"
 #include "lx_input_priv.h"
+#include "lx_cfg.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/stat.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
 static const char *TAG = "lx_padmap";
 
-#define MINE_FILE  LX_PADMAP_DIR "/gamepads_mine.txt"
-#define DB_FILE    LX_PADMAP_DIR "/gamepads.txt"
+#define MINE_FILE  "gamepads_mine.txt"   /* in /sd/config, or on a USB drive: lx_cfg_path */
+#define DB_FILE    "gamepads.txt"
 #define LINE_MAX_  256
 #define FILE_MAX   (64 * 1024)
 
@@ -156,9 +157,15 @@ static void ext_text(const char *line, char *out, size_t cap)
     }
 }
 
-static bool load_from(const char *path, uint16_t vid, uint16_t pid, uint8_t *map)
+static FILE *open_cfg(const char *file)
 {
-    FILE *f = fopen(path, "r");
+    char path[LX_CFG_PATH];
+    return lx_cfg_path(file, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
+}
+
+static bool load_from(const char *file, uint16_t vid, uint16_t pid, uint8_t *map)
+{
+    FILE *f = open_cfg(file);
     if (!f) return false;
     char line[LINE_MAX_];
     bool found = false;
@@ -167,9 +174,9 @@ static bool load_from(const char *path, uint16_t vid, uint16_t pid, uint8_t *map
     return found;
 }
 
-static bool ext_from(const char *path, uint16_t vid, uint16_t pid, lx_padmap_ext_t *ext)
+static bool ext_from(const char *file, uint16_t vid, uint16_t pid, lx_padmap_ext_t *ext)
 {
-    FILE *f = fopen(path, "r");
+    FILE *f = open_cfg(file);
     if (!f) return false;
     char line[LINE_MAX_];
     uint8_t map[LX_INPUT_MAP_BITS];
@@ -200,7 +207,7 @@ int lx_padmap_load(uint16_t vid, uint16_t pid, uint8_t *map)
 static void db_ext_text(uint16_t vid, uint16_t pid, char *out, size_t cap)
 {
     out[0] = 0;
-    FILE *f = fopen(DB_FILE, "r");
+    FILE *f = open_cfg(DB_FILE);
     if (!f) return;
     char line[LINE_MAX_];
     uint8_t scratch[LX_INPUT_MAP_BITS];
@@ -224,16 +231,18 @@ static void strip_wheel(char *extra)
 /* wheel: " range=.. spring=.." to set, NULL = keep what the line has */
 static esp_err_t save_line(uint16_t vid, uint16_t pid, const char *name, const uint8_t *map, const char *wheel)
 {
+    char path[LX_CFG_PATH], tmp[LX_CFG_PATH + 4];
+    if (!lx_cfg_path(MINE_FILE, true, path, sizeof(path))) return ESP_ERR_NOT_FOUND;    /* no card, no USB drive */
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     char *old = heap_caps_calloc(1, FILE_MAX, MALLOC_CAP_SPIRAM);
     if (!old) return ESP_ERR_NO_MEM;
     size_t n = 0;
-    FILE *f = fopen(MINE_FILE, "r");
+    FILE *f = fopen(path, "r");
     if (f) {
         n = fread(old, 1, FILE_MAX - 1, f);
         fclose(f);
     }
-    mkdir(LX_PADMAP_DIR, 0775);
-    f = fopen(MINE_FILE ".tmp", "w");
+    f = fopen(tmp, "w");
     if (!f) {
         free(old);
         return ESP_FAIL;
@@ -265,10 +274,10 @@ static esp_err_t save_line(uint16_t vid, uint16_t pid, const char *name, const u
     free(old);
     bool ok = fclose(f) == 0;
     if (ok) {
-        remove(MINE_FILE);                  /* FAT rename doesn't replace */
-        ok = rename(MINE_FILE ".tmp", MINE_FILE) == 0;
+        remove(path);                  /* FAT rename doesn't replace */
+        ok = rename(tmp, path) == 0;
     }
-    if (!ok) ESP_LOGW(TAG, "could not write %s", MINE_FILE);
+    if (!ok) ESP_LOGW(TAG, "could not write %s", path);
     return ok ? ESP_OK : ESP_FAIL;
 }
 

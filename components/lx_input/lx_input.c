@@ -342,10 +342,12 @@ void lx_input_pad_reload_maps(void)
         pad_t *p = &s_pads[i];
         bool attached = p->attached;
         uint16_t vid = p->st.vid, pid = p->st.pid;
+        char name[sizeof(p->st.name)];
+        memcpy(name, p->st.name, sizeof(name));
         UNLOCK();
         if (!attached) continue;
         uint8_t map[LX_INPUT_MAP_BITS];
-        bool has_map = lx_padmap_load(vid, pid, map) != LX_PADMAP_NONE;
+        bool has_map = map_load(name, vid, pid, map) != NULL;
         lx_padmap_ext_t ext;
         lx_padmap_ext(vid, pid, &ext);
         LOCK();

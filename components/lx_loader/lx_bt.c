@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include "lx_bt_priv.h"
 #include "lx_input.h"
 #include "esp_attr.h"
@@ -146,30 +145,7 @@ void lx_bt_post(void (*fn)(void *), void *arg)
     if (s_jobq) xQueueSend(s_jobq, &j, pdMS_TO_TICKS(100));
 }
 
-/* ── Saved lists: SD card, else a USB drive ─────────────────────────────── */
-
-bool lx_bt_cfg_path(const char *file, bool write, char *out, size_t size)
-{
-    static const char *const k_usb[] = { "/usb", "/usb1", "/usb2", "/usb3" };
-    struct stat st;
-    if (bsp_sdcard_mounted()) {
-        if (write) mkdir("/sd/config", 0775);
-        snprintf(out, size, "/sd/config/%s", file);
-        return true;
-    }
-    for (int pass = 0; pass <= (int)write; pass++) {        /* where it is already, then any drive */
-        for (size_t i = 0; i < sizeof(k_usb) / sizeof(k_usb[0]); i++) {
-            snprintf(out, size, "%s/config", k_usb[i]);
-            if (pass) {
-                mkdir(out, 0775);
-                if (stat(out, &st) != 0) continue;
-            }
-            snprintf(out, size, "%s/config/%s", k_usb[i], file);
-            if (pass || stat(out, &st) == 0) return true;
-        }
-    }
-    return false;
-}
+/* ── Saved lists on a USB drive ────────────────────────────────────────── */
 
 static void look_job(void *a)
 {

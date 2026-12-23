@@ -7,16 +7,13 @@
 #include "esp_gap_ble_api.h"
 #include "esp_gattc_api.h"
 #include "lx_input.h"
+#include "lx_cfg.h"
 
 /* lx_bt.c: jobs on the "lx_bt" task (internal stack) */
 int  lx_bt_run(int (*fn)(void *), void *arg);       /* waits for the result */
 void lx_bt_post(void (*fn)(void *), void *arg);     /* does not wait */
 void lx_bt_transport_lost(void);                    /* the dongle went away under the stack */
 bool lx_bt_app_holds(void);                         /* an app has the stack (its BLE interface) */
-
-/* Where a saved list ("bt_pads.txt") is: /sd/config, or without an SD card /config on a USB drive (the one
- * that has it; write: else the first one). False: nowhere. A drive that mounts later: lx_bt_*_look. */
-bool lx_bt_cfg_path(const char *file, bool write, char *out, size_t size);
 
 /* BLE GAP and GATT client events: Bluedroid takes one callback of each, lx_bt.c hands every event
  * to each of these (registered once, they stay across stack restarts). GATT client handlers check

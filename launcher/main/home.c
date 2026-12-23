@@ -39,6 +39,7 @@
 #include "lx_web.h"
 #include "lx_devlink.h"
 #include "lx_usbdisk.h"
+#include "lx_cfg.h"
 #include "esp_system.h"
 
 #include <ctype.h>
@@ -907,7 +908,6 @@ static int64_t s_map_since;
 
 /* The pad's picture (/sd/config/pads/<name>.png, 400x220) and where each function is (<name>.txt:
  * "A=x,y,r" or "L1=x,y,rx,ry", tools/make_pad_pictures.py); the step's button gets a ring */
-#define PADS_DIR "/sd/config/pads"
 static lv_obj_t *s_map_pic, *s_map_ring;
 static EXT_RAM_BSS_ATTR struct { char fn[8]; int16_t x, y, rx, ry; } s_map_pos[24];
 static int s_map_npos;
@@ -923,11 +923,12 @@ static const char *map_fn_name(int bit)
 
 static void map_load_picture(void)
 {
-    char name[24], path[64];
+    char name[24], dir[LX_CFG_PATH], path[LX_CFG_PATH + 32];
     s_map_npos = 0;
     lv_obj_add_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN);
     if (!lx_input_pad_picture(s_map_player, name, sizeof(name))) return;
-    snprintf(path, sizeof(path), "S:" PADS_DIR "/%s.png", name);
+    if (!lx_cfg_path("pads", false, dir, sizeof(dir))) return;
+    snprintf(path, sizeof(path), "S:%s/%s.png", dir, name);
     lv_image_header_t h;
     if (lv_image_decoder_get_info(path, &h) != LV_RESULT_OK) {
         ESP_LOGI(TAG, "map: no picture %s", path);
@@ -935,7 +936,7 @@ static void map_load_picture(void)
     }
     lv_image_set_src(s_map_pic, path);
     lv_obj_remove_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN);
-    snprintf(path, sizeof(path), PADS_DIR "/%s.txt", name);
+    snprintf(path, sizeof(path), "%s/%s.txt", dir, name);
     FILE *f = fopen(path, "r");
     char line[64];
     while (f && fgets(line, sizeof(line), f) && s_map_npos < (int)(sizeof(s_map_pos) / sizeof(s_map_pos[0]))) {
@@ -999,8 +1000,15 @@ static void map_finish(void)
     lx_input_flush();
     show_settings();
     if (s_map_done < 4) upd_message("Controller", "Fewer than 4 buttons pressed, nothing was changed.");
-    else if (e != ESP_OK) upd_message("Controller", "The mapping could not be saved on the SD card.");
-    else upd_message("Controller", "Mapping saved for this controller, in /sd/config/gamepads_mine.txt.");
+    else if (e != ESP_OK) upd_message("Controller", e == ESP_ERR_NOT_FOUND
+                                       ? "No SD card or USB drive: the mapping works until the controller is disconnected."
+                                       : "The mapping could not be saved.");
+    else {
+        char path[LX_CFG_PATH] = "", text[128];
+        lx_cfg_path("gamepads_mine.txt", false, path, sizeof(path));
+        snprintf(text, sizeof(text), "Mapping saved for this controller, in %s.", path);
+        upd_message("Controller", text);
+    }
 }
 
 static void map_tick(void)
@@ -2965,6 +2973,7 @@ static void update_status(lv_timer_t *t)
         usb_gen = lx_usbdisk_generation();
         tick = 0;
         if (lv_screen_active() == s_home) refresh_home();
+        if (!bsp_sdcard_mounted()) lx_input_pad_reload_maps();  /* the mappings may be on that drive */
     }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;

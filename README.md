@@ -527,7 +527,7 @@ controller**. Mappings are text on the card, one line per controller model (USB 
 
 Each `<button the pad reports>=<button it should be>` pair lists a button that differs; `-` ignores one. The
 launcher reads `/sd/config/gamepads_mine.txt` (yours, written by Map controller), then `/sd/config/gamepads.txt`
-(the shared database). **Share a mapping:** add its line to [`SDcard/config/gamepads.txt`](SDcard/config/gamepads.txt)
+(the shared database); without an SD card, the same files in `/usb/config`. **Share a mapping:** add its line to [`SDcard/config/gamepads.txt`](SDcard/config/gamepads.txt)
 in a pull request. The Store downloads the newest database together with the app list, so the next
 owner of that pad doesn't need to map it. Mappings made with a launcher before 0.23 (kept in the board's flash)
 still work and are copied to your file the first time the pad connects.

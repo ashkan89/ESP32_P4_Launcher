@@ -430,7 +430,8 @@ by `lx_ui` with the light `lx_gfx` renderer into the panel buffer, and the app's
 - **Gamepad**: standard layout (A/B/X/Y, L1/R1/L2/R2, L3/R3, Start/Select, D-pad, 2 sticks, analog
   triggers), up to 4 players. Sources: USB HID, XInput / GIP (Xbox) and Bluetooth pads, plus the board's
   buttons (merged into player 1). Mappings are text on the card: `/sd/config/gamepads_mine.txt` (made by
-  Settings → Map controller) wins over `/sd/config/gamepads.txt` (shared database, downloaded by the Store).
+  Settings → Map controller) wins over `/sd/config/gamepads.txt` (shared database, downloaded by the Store);
+  without an SD card both are in `/config` on a USB drive (`lx_cfg_path`), applied once it mounts.
 - **Keyboard**: HID usage codes + modifiers + translated text events (keymap selectable).
 - **Reserved system input**: HOME (or Select+Start held 1 s) always goes to the launcher. It asks for the
   overlay menu, which the app's next `present` opens ("Paused": Resume / Volume / Screenshot / Quit to home;
@@ -658,7 +659,7 @@ need other files, not included.
 
 **Speaker** (`lx_bt_speaker.c`, Settings → Speaker on the home screen). Scan (general inquiry, ~13 s; audio
 devices by class of device first), pick, pair (SSP "just works", legacy PIN 0000), A2DP source with
-Bluedroid's SBC encoder. The chosen speaker is kept in `/sd/config/bt_speaker.txt` (`addr=`, `name=`, `on=`; without an SD card in `/config` on a USB drive, `lx_bt_cfg_path`);
+Bluedroid's SBC encoder. The chosen speaker is kept in `/sd/config/bt_speaker.txt` (`addr=`, `name=`, `on=`; without an SD card in `/config` on a USB drive, `lx_cfg_path`);
 while it is on and a dongle is present the launcher keeps the stack and calls it after 10, 20, 40, then every
 60 s. The board is connectable but not discoverable, so a speaker switched on later can reconnect by itself. The home
 status bar shows the Bluetooth symbol and the speaker's name while it is connected, and the "System ready"
