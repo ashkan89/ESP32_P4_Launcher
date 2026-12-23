@@ -262,7 +262,8 @@ need no dongle. It is a **preview**: tested on one board, and some things differ
   about 69 KB of the fast internal memory while it is on: switch it off on the Bluetooth screen when an app needs that.
 - Wi-Fi is slow, 2-5 Mbit/s at our desk: the antenna sits behind the display. The Ethernet socket is much faster.
 - Not there yet: camera, ESP-NOW, battery level, free header pins for apps, the board as a USB device or USB SD drive.
-- After flashing over USB, press **RESET** (or unplug the board): until then the screen stays dark.
+- After flashing over USB the screen stays dark until the board is reset. Press **RESET**; if it stays dark, unplug every
+  cable (USB drive too) for 10 seconds and plug it in again.
 
 Details and measurements: [docs/PORT_ESP32_S31.md](docs/PORT_ESP32_S31.md).
 
@@ -303,7 +304,8 @@ have) and a USB cable for the board's USB-Serial-JTAG port.
 4. In the file table, change **Flash Address** from `0x1000` to **`0x0`** and choose the `_full.bin` file.
    Leave Flash Mode, Frequency and Size as they are.
 5. Click **Program** and wait for the log to finish.
-6. Press RESET on the board, or unplug and reconnect it. The home screen appears.
+6. Press RESET on the board, or unplug and reconnect it. The home screen appears. (ESP32-S31: if the screen stays
+   dark, unplug every cable for 10 seconds.)
 
 Then put in an SD card (FAT32 or exFAT; exFAT: launcher 0.29.4 and later) or a USB drive and restart: the
 [setup](#first-start-setup) opens by itself. Older launchers have no setup: copy the `SDcard` folder of this
@@ -333,7 +335,7 @@ esptool.py --chip esp32p4 -p COMx write_flash 0x0 launcher_guition_p4_43_full.bi
 ```
 
 For the ESP32-S31 board use a current esptool (tested with 5.7.0) and `--chip esp32s31`:
-`esptool --chip esp32s31 -p COMx write-flash 0x0 launcher_guition_s31_7_full.bin`, then press RESET.
+`esptool --chip esp32s31 -p COMx write-flash 0x0 launcher_guition_s31_7_full.bin`, then press RESET (still dark: unplug every cable for 10 seconds).
 
 **Which chip do I have?** Newer Guition 4.3" and 7" boards carry a rev v3.x ESP32-P4. An image runs on one
 chip generation only, so these have their own image. On the ESP Tool page, the log after **Connect**
