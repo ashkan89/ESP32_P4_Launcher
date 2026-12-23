@@ -82,6 +82,14 @@ static bool ext_key(const char *s, size_t n)
            name_in(k_axes, HID_AX_COUNT, s, n) >= 0;
 }
 
+/* key=value as a button mapping? X, Y are buttons and axes: the value decides (X=A button, X=RX axis). *to: 0xFF = ignored */
+static bool button_token(const char *k, size_t kn, const char *v, size_t vn, int *from, int *to)
+{
+    *from = name_bit(k, kn);
+    *to = vn == 1 && *v == '-' ? 0xFF : name_bit(v, vn);
+    return *from >= 0 && *to != -1;
+}
+
 /* One token key=value of the additions into *e */
 static void ext_token(lx_padmap_ext_t *e, const char *k, size_t kn, const char *v, size_t vn)
 {
@@ -122,9 +130,8 @@ static bool parse_line_ext(const char *line, uint16_t vid, uint16_t pid, uint8_t
         const char *val = eq + 1, *end = val;
         while (*end && !isspace((unsigned char)*end) && *end != '#') end++;
         if (*eq == '=') {
-            int from = name_bit(s, eq - s);
-            int to = (end - val == 1 && *val == '-') ? 0xFF : name_bit(val, end - val);
-            if (from >= 0 && to != -1) map[from] = (uint8_t)to;
+            int from, to;
+            if (button_token(s, eq - s, val, end - val, &from, &to)) map[from] = (uint8_t)to;
             else if (ext_key(s, eq - s)) { if (ext) ext_token(ext, s, eq - s, val, end - val); }
             else ESP_LOGW(TAG, "%04X:%04X: '%.*s' not understood", vid, pid, (int)(end - s), s);
         }
@@ -138,7 +145,8 @@ static bool parse_line(const char *line, uint16_t vid, uint16_t pid, uint8_t *ma
     return parse_line_ext(line, vid, pid, map, NULL);
 }
 
-/* The additions' tokens of a line, as text (kept when Map controller rewrites the line) */
+/* The additions' tokens of a line, as text (kept when Map controller rewrites the line). Not the button mappings of
+ * X and Y: kept after the new ones they won over them */
 static void ext_text(const char *line, char *out, size_t cap)
 {
     size_t n = 0;
@@ -151,7 +159,8 @@ static void ext_text(const char *line, char *out, size_t cap)
         const char *eq = s, *end;
         while (*eq && *eq != '=' && !isspace((unsigned char)*eq)) eq++;
         for (end = eq; *end && !isspace((unsigned char)*end) && *end != '#'; end++) {}
-        if (*eq == '=' && ext_key(s, eq - s) && n + (end - s) + 2 < cap)
+        int from, to;
+        if (*eq == '=' && ext_key(s, eq - s) && !button_token(s, eq - s, eq + 1, end - eq - 1, &from, &to) && n + (end - s) + 2 < cap)
             n += snprintf(out + n, cap - n, " %.*s", (int)(end - s), s);
         s = end;
     }

@@ -86,9 +86,13 @@ int lx_pad_kind(const hid_layout_t *l)
 {
     bool x = hid_has(l, HID_AX_X), y = hid_has(l, HID_AX_Y);
     bool throttle = hid_has(l, HID_AX_THROTTLE) || hid_has(l, HID_AX_SLIDER);
-    if (hid_has(l, HID_AX_STEERING) || hid_has(l, HID_AX_ACCEL) || hid_has(l, HID_AX_BRAKE) ||
-        hid_has(l, HID_AX_WHEEL))
-        return PAPP_PAD_WHEEL;
+    if (hid_has(l, HID_AX_STEERING) || hid_has(l, HID_AX_WHEEL)) return PAPP_PAD_WHEEL;
+    /* Accelerator / Brake: a wheel's pedals, or the triggers of a gamepad (Android and Xbox pads over Bluetooth):
+     * that one has a second stick, or calls itself a gamepad */
+    if (hid_has(l, HID_AX_ACCEL) || hid_has(l, HID_AX_BRAKE)) {
+        bool stick2 = (hid_has(l, HID_AX_Z) && hid_has(l, HID_AX_RZ)) || (hid_has(l, HID_AX_RX) && hid_has(l, HID_AX_RY));
+        return x && y && (stick2 || l->device == HID_DEV_GAMEPAD) ? PAPP_PAD_GAMEPAD : PAPP_PAD_WHEEL;
+    }
     if (l->device == HID_DEV_GAMEPAD) return PAPP_PAD_GAMEPAD;
     if (x && y && (throttle || hid_has(l, HID_AX_RUDDER))) return PAPP_PAD_FLIGHTSTICK;
     if (!(x && y) && (throttle || hid_has(l, HID_AX_Z))) return PAPP_PAD_THROTTLE;
@@ -182,6 +186,8 @@ void lx_pad_std(const hid_layout_t *l, int kind, const hid_state_t *s, lx_pad_st
         out->ry = zrz ? s->axis[HID_AX_RZ] : s->axis[HID_AX_RY];
         out->lt = trig ? (uint16_t)(s->axis[HID_AX_RX] + 32768) : 0;
         out->rt = trig ? (uint16_t)(s->axis[HID_AX_RY] + 32768) : 0;
+        if (hid_has(l, HID_AX_BRAKE)) out->lt = as_trigger(s->axis[HID_AX_BRAKE], false);
+        if (hid_has(l, HID_AX_ACCEL)) out->rt = as_trigger(s->axis[HID_AX_ACCEL], false);
         break;
     }
     }

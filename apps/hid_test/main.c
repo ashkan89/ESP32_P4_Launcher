@@ -117,6 +117,14 @@ static const uint8_t k_wheel[] = {
     0xC0,
 };
 
+/* Android-style Bluetooth pad (8BitDo Ultimate): two sticks, hat, 16 buttons, triggers as Accelerator / Brake */
+static const uint8_t k_android[] = {
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x03, 0x15, 0x00, 0x25, 0x07, 0x75, 0x04, 0x95, 0x01, 0x09, 0x39, 0x81, 0x42,
+    0x81, 0x03, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x81, 0x02,
+    0x05, 0x02, 0x95, 0x02, 0x09, 0xC4, 0x09, 0xC5, 0x81, 0x02,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x25, 0x01, 0x75, 0x01, 0x95, 0x10, 0x81, 0x02, 0xC0,
+};
+
 /* Multi-axis controller (0x08) whose X/Y come as extended usages while the page is Button */
 static const uint8_t k_multiaxis[] = {
     0x05,0x01, 0x09,0x08, 0xA1,0x01,
@@ -307,6 +315,19 @@ int main(int argc, char **argv)
     CHECK(hid_layout_decode(&l, r7, sizeof(r7), &s));
     lx_pad_std(&l, PAPP_PAD_WHEEL, &s, &st);
     CHECK(st.lx == -16384 && st.rt == 65535 && st.lt == 0 && st.b == PAPP_BTN_A);
+
+    /* The same usages on a gamepad are its triggers, whatever it calls itself; its sticks go both ways */
+    CHECK(hid_layout_parse(k_android, sizeof(k_android), &l));
+    CHECK(hid_has(&l, HID_AX_ACCEL) && hid_has(&l, HID_AX_BRAKE) && l.buttons == 16 && l.hats == 1);
+    CHECK(lx_pad_kind(&l) == PAPP_PAD_GAMEPAD);
+    l.device = HID_DEV_JOYSTICK;
+    CHECK(lx_pad_kind(&l) == PAPP_PAD_GAMEPAD);
+    const uint8_t r8[] = { 3, 0x08, 0x7F, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0x01, 0x00 };   /* left stick up, right one right + up, gas */
+    hid_state_init(&s);
+    CHECK(hid_layout_decode(&l, r8, sizeof(r8), &s));
+    lx_pad_std(&l, lx_pad_kind(&l), &s, &st);
+    CHECK(st.lx == -129 && st.ly == -32768 && st.rx == 32767 && st.ry == -32768);
+    CHECK(st.rt == 65535 && st.lt == 0 && st.b == PAPP_BTN_X);
 
     /* Multi-axis controller, extended usages */
     CHECK(hid_layout_parse(k_multiaxis, sizeof(k_multiaxis), &l));
