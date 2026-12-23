@@ -152,6 +152,7 @@ Store, with diagrams. GitHub shows HTML as source, so download the file and open
   updates waiting. Apps can hand off to another app or to their own Store page
 - Crash reports: after an app's panic or watchdog reset, the next start writes
   `/sd/crash_reports/<app>_crash_NNN.txt` with the free memory and the crash address in the app's own terms
+  (on a USB drive when there is no SD card)
 - Show FPS (HOME menu): any app's frames per second, drawn by the launcher
 
 **Games and emulators**
@@ -161,7 +162,7 @@ Store, with diagrams. GitHub shows HTML as source, so download the file and open
 - Zipped ROMs: `Zelda.zip` shows up in the NES list and is unpacked when the game starts
 - The same launcher-drawn game menu in every emulator (Resume, Save, Load, Restart, Delete save, Volume, Exit);
   HOME, or Select + Start for 1 s, pauses any app for volume, a screenshot or quitting
-- Screenshots: Select + Y saves a BMP to `/sd/screenshots`
+- Screenshots: Select + Y saves a BMP to `/sd/screenshots` (`/usb/screenshots` without an SD card)
 
 **Controllers and input**
 

@@ -6,6 +6,7 @@
  * rotation angle), so a landscape rect is mapped to its panel rect here and the
  * PPA rotates the pixels on the way.
  */
+#include "lx_cfg.h"
 #include "lx_comp.h"
 #include "lx_common.h"
 
@@ -992,9 +993,12 @@ esp_err_t lx_comp_screenshot(char *path, size_t len)
     int stride = (w * 2 + 3) & ~3;
     char name[48];
     struct stat st;
-    mkdir("/sd/screenshots", 0775);
+    char vol[8];
+    if (!lx_volume(vol, sizeof(vol))) return ESP_ERR_NOT_FOUND;
+    snprintf(name, sizeof(name), "%s/screenshots", vol);
+    mkdir(name, 0775);
     for (int i = 1; i < 1000; i++) {
-        snprintf(name, sizeof(name), "/sd/screenshots/shot_%03d.bmp", i);
+        snprintf(name, sizeof(name), "%s/screenshots/shot_%03d.bmp", vol, i);
         if (stat(name, &st) != 0) break;
     }
     uint16_t *row = heap_caps_calloc(1, stride, MALLOC_CAP_SPIRAM);

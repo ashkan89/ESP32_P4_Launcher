@@ -46,7 +46,7 @@ bool lx_update_rolled_back(void)
     return s_rolled_back;
 }
 
-static const char *s_file = LX_UPDATE_FILE;     /* the image lx_update_available() found */
+static char s_file[32];     /* the image lx_update_available() found */
 
 /* A launcher image for this chip and this board: the project name carries the board */
 static bool image_ok_at(const char *file, esp_app_desc_t *desc)
@@ -68,18 +68,27 @@ static bool image_ok_at(const char *file, esp_app_desc_t *desc)
     return true;
 }
 
+bool lx_update_find(const char *file, char *out, size_t size)
+{
+    static const char *const k_vol[] = { "/sd", "/usb", "/usb1", "/usb2", "/usb3" };
+    struct stat st;
+    for (size_t i = 0; i < sizeof(k_vol) / sizeof(k_vol[0]); i++) {
+        snprintf(out, size, "%s/%s", k_vol[i], file);
+        if (stat(out, &st) == 0) return true;
+    }
+    out[0] = 0;
+    return false;
+}
+
 /* The SD card's image, else a USB drive's */
 static bool image_ok(esp_app_desc_t *desc)
 {
-    struct stat st;
-    s_file = LX_UPDATE_FILE;
-    if (stat(LX_UPDATE_FILE, &st) != 0 && stat(LX_UPDATE_USB, &st) == 0) s_file = LX_UPDATE_USB;
-    return image_ok_at(s_file, desc);
+    return lx_update_find(LX_UPDATE_FILE, s_file, sizeof(s_file)) && image_ok_at(s_file, desc);
 }
 
 const char *lx_update_source(void)
 {
-    return strcmp(s_file, LX_UPDATE_USB) == 0 ? "USB drive" : "SD card";
+    return strncmp(s_file, "/usb", 4) == 0 ? "USB drive" : "SD card";
 }
 
 bool lx_update_available(char *version, size_t len)
@@ -96,7 +105,7 @@ esp_err_t lx_update_install(void (*progress)(int percent))
 {
     struct stat st;
     esp_app_desc_t desc;
-    if (stat(LX_UPDATE_FILE, &st) != 0 && stat(LX_UPDATE_USB, &st) != 0) return ESP_ERR_NOT_FOUND;
+    if (!lx_update_find(LX_UPDATE_FILE, s_file, sizeof(s_file))) return ESP_ERR_NOT_FOUND;
     if (!image_ok(&desc)) return ESP_ERR_INVALID_VERSION;          /* another board's image */
     const char *file = s_file;
     if (stat(file, &st) != 0) return ESP_ERR_NOT_FOUND;

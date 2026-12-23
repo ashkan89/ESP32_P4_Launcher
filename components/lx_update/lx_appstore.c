@@ -47,16 +47,16 @@
 #include "freertos/task.h"
 #include "lx_sha256.h"
 #include "lx_cfg.h"
+#include "lx_update.h"
 
 static const char *TAG = "lx_appstore";
 
 #define CATALOGUE_URL "https://github.com/giltal/ESP32_P4_Launcher/releases/download/apps/apps.json"
-#define URL_OVERRIDE  "/sd/update/apps_url.txt"
+#define URL_OVERRIDE  "update/apps_url.txt"      /* on the SD card, else a USB drive */
 #define CATALOGUE_MAX (256 * 1024)     /* apps.json, read into PSRAM: 56 KB with 79 apps */
 #define CHUNK         8192
 #define MAX_FOLDERS   8
-#define NEOGEO_DIR    "/sd/roms/neogeo"
-#define GAMENAMES_FILE NEOGEO_DIR "/gamenames.txt"
+#define NEOGEO_DIR    "roms/neogeo"
 #define MAX_CODECS    4
 #define STREAM_MAX    (24 * 1024 * 1024)
 
@@ -385,8 +385,14 @@ static void data_files_sync(cJSON *j)
         data_sync(pic, path, n);
     }
     struct stat st;
-    if (stat(NEOGEO_DIR, &st) == 0 && S_ISDIR(st.st_mode))
-        data_sync(cJSON_GetObjectItem(j, "gamenames"), GAMENAMES_FILE, "Neo Geo game names");
+    static const char *const k_vol[] = { "/sd", "/usb", "/usb1", "/usb2", "/usb3" };
+    for (size_t i = 0; i < sizeof(k_vol) / sizeof(k_vol[0]); i++) {
+        char path[48];
+        snprintf(path, sizeof(path), "%s/" NEOGEO_DIR, k_vol[i]);
+        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        snprintf(path, sizeof(path), "%s/" NEOGEO_DIR "/gamenames.txt", k_vol[i]);
+        data_sync(cJSON_GetObjectItem(j, "gamenames"), path, "Neo Geo game names");
+    }
 }
 
 /* One catalogue entry into s_apps; false if it is incomplete or names a path outside /sd/apps */
@@ -504,7 +510,9 @@ static void icons_sync(void)
 static void fetch_task(void *arg)
 {
     char url[256];
-    lx_http_url(url, sizeof(url), URL_OVERRIDE, CATALOGUE_URL);
+    char over[32];
+    lx_update_find(URL_OVERRIDE, over, sizeof(over));
+    lx_http_url(url, sizeof(url), over, CATALOGUE_URL);
     char *body = NULL;
     int status = lx_http_get_text(url, CATALOGUE_MAX, &body, s_why, sizeof(s_why));
     cJSON *j = body ? cJSON_Parse(body) : NULL;

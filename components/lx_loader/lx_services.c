@@ -7,6 +7,7 @@
  * Manager only force-deletes an app task while that counter is zero, so an
  * app is never killed while it holds a launcher/driver lock (heap, VFS, ...).
  */
+#include "lx_cfg.h"
 #include "lx_common.h"
 #include "lx_services.h"
 #include "lx_usbd.h"
@@ -576,8 +577,7 @@ static const papp_if_mem_t s_if_mem = {
  * twice (GBA pages its ROM from the open file), unpacked once into ZIP_CACHE and opened from there.
  * The cache keeps only the latest ROM. */
 
-#define ZIP_CACHE      "/sd/launcher/zipcache"
-#define ZIP_CACHE_SRC  ZIP_CACHE "/source.txt"
+#define ZIP_CACHE      "launcher/zipcache"     /* on the SD card, else a USB drive */
 
 typedef struct {
     uint8_t *data;
@@ -618,25 +618,31 @@ static bool zip_to_cache(const char *path, const char *zip, const lx_zip_member_
 {
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
-    snprintf(out, len, ZIP_CACHE "/%s", base);
+    char vol[8], dir[40], src[56];
+    if (!lx_volume(vol, sizeof(vol))) return false;
+    snprintf(dir, sizeof(dir), "%s/" ZIP_CACHE, vol);
+    snprintf(src, sizeof(src), "%s/source.txt", dir);
+    snprintf(out, len, "%s/%s", dir, base);
     struct stat zs, cs;
     if (stat(zip, &zs) != 0) return false;
     char want[704], have[704] = "";
     snprintf(want, sizeof(want), "%s|%s|%08lx|%lu|%ld\n", out, zip, (unsigned long)m->crc,
              (unsigned long)m->usize, (long)zs.st_mtime);
-    FILE *s = fopen(ZIP_CACHE_SRC, "r");
+    FILE *s = fopen(src, "r");
     if (s) { if (!fgets(have, sizeof(have), s)) have[0] = 0; fclose(s); }
     if (strcmp(want, have) == 0 && stat(out, &cs) == 0 && cs.st_size == (off_t)m->usize) return true;
 
-    mkdir("/sd/launcher", 0775);
-    mkdir(ZIP_CACHE, 0775);
-    DIR *d = opendir(ZIP_CACHE);                /* only the latest ROM stays */
+    char up[24];
+    snprintf(up, sizeof(up), "%s/launcher", vol);
+    mkdir(up, 0775);
+    mkdir(dir, 0775);
+    DIR *d = opendir(dir);                      /* only the latest ROM stays */
     if (d) {
         struct dirent *de;
         char p[300];
         while ((de = readdir(d))) {
             if (de->d_name[0] == '.') continue;
-            snprintf(p, sizeof(p), ZIP_CACHE "/%s", de->d_name);
+            snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
             remove(p);
         }
         closedir(d);
@@ -645,7 +651,7 @@ static bool zip_to_cache(const char *path, const char *zip, const lx_zip_member_
     if (lx_zip_unpack_file(zip, m, out) != 0) return false;
     ESP_LOGI(TAG, "%s: %lu bytes unpacked to the card in %lld ms", m->name, (unsigned long)m->usize,
              (esp_timer_get_time() - t0) / 1000);
-    s = fopen(ZIP_CACHE_SRC, "w");
+    s = fopen(src, "w");
     if (s) { fputs(want, s); fclose(s); }
     return true;
 }

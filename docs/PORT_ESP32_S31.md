@@ -26,7 +26,7 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 | USB host: drives | works (high speed); gamepads, keyboards and hubs not tried |
 | Clock chip (RX8025T) | set and read back; not tried over a power cut |
 | Audio (ES8389) | initialises and plays; not listened to |
-| SD card | pins checked with the schematic, not tried with a card; without one, apps, setup and the Wi-Fi network live on a USB drive |
+| SD card | pins checked with the schematic, not tried with a card; without one, apps, setup, the Wi-Fi network and the launcher's own files live on a USB drive (docs/USB_DRIVES.md) |
 | Microphone | not tried |
 | Ethernet (IP101) | works: 29 Mbit/s down, 46-63 up, HTTPS 15 down; used before Wi-Fi |
 | Bluetooth LE for apps | works: `ble_test` as central and as peripheral against a P4 board, all checks pass; Wi-Fi beside it too |

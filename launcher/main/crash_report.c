@@ -7,6 +7,7 @@
  * Runs once, after the card is mounted (at boot or by the retry task), never in a panic handler.
  * The flash core dump stays where it is for `papp_dev.py crash`.
  */
+#include "lx_cfg.h"
 #include "crash_report.h"
 #include "lx_app.h"
 #include "bsp.h"
@@ -29,7 +30,7 @@
 
 static const char *TAG = "crash_report";
 
-#define REPORT_DIR "/sd/crash_reports"
+#define REPORT_DIR "crash_reports"      /* on the SD card, else a USB drive */
 #define FAST_LINK  0x10000000u
 
 static crash_alloc_t s_alloc;
@@ -88,10 +89,13 @@ void crash_report_save(void)
 {
     lx_app_crash_ctx_t c;
     if (s_done || !lx_app_last_crash(&c)) return;
+    char vol[8], dir[32];
+    if (!lx_volume(vol, sizeof(vol))) return;       /* called again when a card or drive mounts */
     s_done = true;                        /* one try per boot, written or not */
 
-    if (mkdir(REPORT_DIR, 0775) != 0 && errno != EEXIST) {
-        ESP_LOGW(TAG, "can't create %s: errno %d", REPORT_DIR, errno);
+    snprintf(dir, sizeof(dir), "%s/" REPORT_DIR, vol);
+    if (mkdir(dir, 0775) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "can't create %s: errno %d", dir, errno);
         return;
     }
     char name[48], path[128], tmp[128];
@@ -99,14 +103,14 @@ void crash_report_save(void)
     struct stat st;
     unsigned i;
     for (i = 1; i <= 999; i++) {
-        snprintf(path, sizeof(path), REPORT_DIR "/%s_crash_%03u.txt", name, i);
+        snprintf(path, sizeof(path), "%s/%s_crash_%03u.txt", dir, name, i);
         if (stat(path, &st) != 0) break;
     }
     if (i > 999) {
         ESP_LOGW(TAG, "999 reports for %s already, none written", name);
         return;
     }
-    snprintf(tmp, sizeof(tmp), REPORT_DIR "/report.tmp");
+    snprintf(tmp, sizeof(tmp), "%s/report.tmp", dir);
     FILE *f = fopen(tmp, "w");
     if (!f) {
         ESP_LOGW(TAG, "can't write %s: errno %d", tmp, errno);

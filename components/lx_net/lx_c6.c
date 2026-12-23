@@ -205,12 +205,15 @@ void lx_c6_update(const char *path)
     (void)old_minor;
 #endif
     s_percent = 100;
-    /* Settings > Update offers /sd/update/c6.bin whenever it differs from the chip: once installed it must go
+    /* Settings > Update offers update/c6.bin whenever it differs from the chip: once installed it must go
      * (as launcher.bin becomes launcher.done), or a stock image left there by 0.38 was offered as an "update"
      * to chips on -lx1 firmware, and installing it took them back to stock */
-    if (strcmp(path, "/sd/update/c6.bin") == 0) {
-        remove("/sd/update/c6.done");
-        if (rename(path, "/sd/update/c6.done") != 0) remove(path);
+    size_t pl = strlen(path), sl = strlen("/update/c6.bin");
+    if (pl > sl && pl < 40 && strcmp(path + pl - sl, "/update/c6.bin") == 0) {     /* SD card or USB drive */
+        char done[48];
+        snprintf(done, sizeof(done), "%.*s.done", (int)(pl - 4), path);
+        remove(done);
+        if (rename(path, done) != 0) remove(path);
     }
     ESP_LOGW(TAG, "C6 firmware %s installed, restarting", version);
     vTaskDelay(pdMS_TO_TICKS(6000));    /* the C6 restarts into it; the board restarts to reconnect */

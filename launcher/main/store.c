@@ -577,7 +577,7 @@ static bool item_state(const item_t *it, char *buf, int len)
     /* Not installed: its page offers both, Install and Launch (from PSRAM, nothing written) */
     if (!it->path[0]) { snprintf(buf, len, "Get/Launch"); return true; }
     if (has_update(it)) { snprintf(buf, len, "Update"); return true; }
-    snprintf(buf, len, it->cat >= 0 || !s_cat_ok ? "Installed" : "On the card");
+    snprintf(buf, len, it->cat >= 0 || !s_cat_ok ? "Installed" : "Not in the Store");
     return false;
 }
 
@@ -745,7 +745,7 @@ static void list_show(void)
         else if (a)
             snprintf(line, sizeof(line), "Version %s", a->version);
         else
-            snprintf(line, sizeof(line), s_cat_ok ? "Copied to the card, not in the Store. Version %s" :
+            snprintf(line, sizeof(line), s_cat_ok ? "Copied by hand, not in the Store. Version %s" :
                      "Version %s", it->version);       /* not known before the list is read */
         lv_obj_t *d = ui_label(b, &lv_font_montserrat_14, C_DIM, line);
         lv_label_set_long_mode(d, LV_LABEL_LONG_DOT);
@@ -758,14 +758,14 @@ static void list_show(void)
         s_nrows++;
     }
     if (s_search && !s_nrows)
-        note(s_list, s_cat_ok ? "No app matches." : "No app matches. The app list is not loaded: only the apps "
-             "on the card are searched.");
+        note(s_list, s_cat_ok ? "No app matches." : "No app matches. The app list is not loaded: only the "
+             "installed apps are searched.");
     else if (s_search)
         ;
     else if (!s_cat_ok && s_tab != CAT_INSTALLED)
         note(s_list, s_fetching ? "Reading the app list..." :
              lx_net_state() == LX_NET_CONNECTED ? "The app list could not be read. Open the Store again to retry." :
-             "Connect to Wi-Fi (Settings, Wi-Fi) to see the apps online. Installed shows the apps on the card.");
+             "Connect to Wi-Fi (Settings, Wi-Fi) to see the apps online. Installed shows the apps you have.");
     else if (!s_nrows && (s_tab == CAT_PROD || s_tab == CAT_EDU))
         note(s_list, "No apps here yet.\n\nMade one? Share it: see \"Sharing your app\" in the launcher's README on GitHub.");
     else if (!s_nrows && s_tab == CAT_DATA)
@@ -773,7 +773,7 @@ static void list_show(void)
     else if (!s_nrows && s_tab == CAT_COMMUNITY)
         note(s_list, "No community apps yet.\n\nMade one? Share it: see \"Sharing your app\" in the launcher's README on GitHub.");
     else if (!s_nrows)
-        note(s_list, s_tab == CAT_INSTALLED ? "No apps on the card yet." : "No apps here yet.");
+        note(s_list, s_tab == CAT_INSTALLED ? "No apps installed yet." : "No apps here yet.");
 
     char buf[40];
     bool storage_mounted = app_storage(NULL);
@@ -1009,7 +1009,7 @@ static void on_remove(lv_event_t *ev)
         return;
     }
     snprintf(text, sizeof(text), "This deletes %s and everything in it.\n"
-             "ROMs and saves kept elsewhere on the card stay.", dir);
+             "ROMs and saves kept elsewhere stay.", dir);
     ui_focus_drop();
     s_confirm = lv_msgbox_create(NULL);
     char title[48];
@@ -1049,7 +1049,7 @@ static void data_detail(const item_t *it)
     char buf[200], size[16], un[16];
     size_text(d->size, size, sizeof(size));
     size_text(d->unpacked, un, sizeof(un));
-    snprintf(buf, sizeof(buf), "Game data   " LV_SYMBOL_RIGHT "  version %s,  %s (%s on the card)%s%s", d->version, size,
+    snprintf(buf, sizeof(buf), "Game data   " LV_SYMBOL_RIGHT "  version %s,  %s (%s unpacked)%s%s", d->version, size,
              un, app ? ",  for " : "", app ? app->name : "");
     lv_obj_t *m = ui_label(s_dbody, &lv_font_montserrat_16, C_ACCENT, buf);
     lv_obj_set_pos(m, 118, 46);
@@ -1136,7 +1136,7 @@ static void detail_show(void)
     int y = 74;
     if (a && a->community) {                    /* shared without source: say so before installing */
         snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " By %s. A community app, not reviewed: like any app, "
-                 "it can change anything on the card.", a->author[0] ? a->author : "?");
+                 "it can change any of your files.", a->author[0] ? a->author : "?");
         lv_obj_t *c = ui_label(s_dbody, &lv_font_montserrat_14, C_ORANGE, buf);
         lv_label_set_long_mode(c, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(c, w - 120);
@@ -1147,7 +1147,7 @@ static void detail_show(void)
                            a && a->description[0] ? a->description :
                            a ? "No description." :
                            !s_cat_ok ? "The app list is not loaded yet (it needs Wi-Fi), so updates for this app are not known." :
-                           "This app was copied to the card by hand: the Store has no "
+                           "This app was copied here by hand: the Store has no "
                            "version of it, so it can only be opened or removed here.");
     lv_label_set_long_mode(d, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(d, w);
@@ -1325,7 +1325,7 @@ void store_open(const char *id)
     bool online = lx_net_state() == LX_NET_CONNECTED;
     if (online && idle()) fetch();      /* every time: an app published a minute ago shows up */
     else if (!online && idle() && !s_cat_ok)
-        snprintf(s_status_text, sizeof(s_status_text), LV_SYMBOL_WARNING " Offline: apps on the card only");
+        snprintf(s_status_text, sizeof(s_status_text), LV_SYMBOL_WARNING " Offline: installed apps only");
     items_refresh();
     if (!s_cat_ok && !s_fetching && !id) s_tab = CAT_INSTALLED;
     if (id && item_by_id(id)) {

@@ -26,6 +26,7 @@
 #include "store.h"
 #include "setup.h"
 #include "bsp.h"
+#include "crash_report.h"
 #include "lx_app.h"
 #include "lx_audio.h"
 #include "lx_comp.h"
@@ -70,7 +71,7 @@ static const char *TAG = "home";
 /* Paths are capped on purpose; a longer one is cut, not overflowed */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
-#define LAST_APP_FILE "last_app.txt"   /* in <volume>/launcher: new_volume */
+#define LAST_APP_FILE "last_app.txt"   /* in <volume>/launcher: lx_volume */
 #define APPS_STEP     64           /* the table grows by this many entries (apps + folders) */
 #define MAX_NAME      24           /* folder name */
 #define ICON          88
@@ -315,15 +316,15 @@ static void embedded_file(const char *path, const uint8_t *start, const uint8_t 
 
 static void community_folder(void)
 {
-    static bool done;
+    static const char *const k_vol[] = { "/sd", "/usb", "/usb1", "/usb2", "/usb3" };
+    char path[64];
     struct stat st;
-    if (done) return;
-    if (stat(APPS_DIR, &st) != 0) return;                   /* no card (yet) */
-    done = true;
-    const char *dir = APPS_DIR "/" LX_APPSTORE_COMMUNITY;
-    if (stat(dir, &st) != 0) return;
-    embedded_file(APPS_DIR "/" LX_APPSTORE_COMMUNITY "/icon.png", folder_community_png_start,
-                  folder_community_png_end, true);
+    for (size_t i = 0; i < sizeof(k_vol) / sizeof(k_vol[0]); i++) {
+        snprintf(path, sizeof(path), "%s/apps/" LX_APPSTORE_COMMUNITY, k_vol[i]);
+        if (stat(path, &st) != 0) continue;
+        snprintf(path, sizeof(path), "%s/apps/" LX_APPSTORE_COMMUNITY "/icon.png", k_vol[i]);
+        embedded_file(path, folder_community_png_start, folder_community_png_end, true);
+    }
 }
 
 /* The Store tile's icon goes to the card, or with no card to the first USB drive that has apps */
@@ -359,24 +360,6 @@ static void store_icon(void)
     }
 }
 
-/* The volume for something new: the SD card, else the first USB drive. False: neither */
-static bool new_volume(char *out, size_t size)
-{
-    if (bsp_sdcard_mounted()) {
-        snprintf(out, size, "/sd");
-        return true;
-    }
-    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
-        lx_usbdisk_info_t usb;
-        lx_usbdisk_info_at(i, &usb);
-        if (!usb.mounted) continue;
-        if (i == 0) snprintf(out, size, "/usb");
-        else snprintf(out, size, "/usb%u", i);
-        return true;
-    }
-    return false;
-}
-
 /* The apps directory an app or folder is in: "/usb/apps/Tools/files/files.papp" -> "/usb/apps" */
 static void apps_root_of(const char *path, char *out, size_t size)
 {
@@ -410,7 +393,7 @@ static void scan_apps(void)
     s_last[0] = 0;
     char vol[8], last_path[48];
     FILE *f = NULL;
-    if (new_volume(vol, sizeof(vol))) {
+    if (lx_volume(vol, sizeof(vol))) {
         snprintf(last_path, sizeof(last_path), "%s/launcher/" LAST_APP_FILE, vol);
         f = fopen(last_path, "r");
     }
@@ -432,7 +415,7 @@ static void remember_last(const char *path)
 {
     char vol[8], file[48];
     FILE *f = NULL;
-    if (new_volume(vol, sizeof(vol))) {
+    if (lx_volume(vol, sizeof(vol))) {
         snprintf(file, sizeof(file), "%s/launcher", vol);
         mkdir(file, 0775);
         snprintf(file, sizeof(file), "%s/launcher/" LAST_APP_FILE, vol);
@@ -644,12 +627,12 @@ static void build_grid(void)
     if (!shown) {
         lv_obj_t *l = label(s_grid, &lv_font_montserrat_16, C_DIM, s_folder[0] ?
                             "This folder is empty. To add an app, hold it or press X on the main page." :
-                            "No apps on the SD card yet: open the Store to get some.");
+                            "No apps yet: open the Store to get some.");
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(l, s_folder[0] ? 700 : 560);
         lv_obj_set_style_pad_top(l, 40, 0);
         if (!s_folder[0]) {             /* the first-start setup: storage, network, clock (setup.c) */
-            lv_label_set_text(l, "No apps on the SD card yet: open the Store to get some, or run the setup.");
+            lv_label_set_text(l, "No apps yet: open the Store to get some, or run the setup.");
             lv_obj_t *b = wifi_button(s_grid, 0, 0, 200, LV_SYMBOL_SETTINGS " Set up", on_setup_click);
             lv_obj_set_style_margin_top(b, 40, 0);
         }
@@ -2888,7 +2871,7 @@ static void folder_name_done(const char *text)
     if (s_pw_mode == PW_RENAME || s_name_move) {
         apps_root_of(s_target, root, sizeof(root));
     } else {
-        if (!new_volume(vol, sizeof(vol))) {
+        if (!lx_volume(vol, sizeof(vol))) {
             folder_message("Cannot create the folder", "There is no SD card or USB drive.");
             return;
         }
@@ -2958,7 +2941,7 @@ static void on_menu_item(lv_event_t *ev)
         if (!store_app_dir(s_target, dir, sizeof(dir))) break;
         snprintf(title, sizeof(title), "Remove %s?", s_target_name);
         snprintf(text, sizeof(text), "This deletes %s and everything in it.\n"
-                 "ROMs and saves kept elsewhere on the card stay.", dir);
+                 "ROMs and saves kept elsewhere stay.", dir);
         menu_open(title, text, 2);
         menu_add("Cancel", ACT_CLOSE);
         lv_obj_set_style_bg_color(menu_add(LV_SYMBOL_TRASH " Remove", ACT_REMOVE_YES), C_RED, 0);
@@ -3039,6 +3022,7 @@ static void update_status(lv_timer_t *t)
         if (!bsp_sdcard_mounted()) {            /* the settings may be on that drive */
             lx_input_pad_reload_maps();
             lx_devlink_network_look();
+            crash_report_save();                /* a crash before this start: written once */
         }
         autostart_look();
     }
@@ -3251,12 +3235,17 @@ static void upd_box(const char *text, bool ask)
     focus_set(yes);
 }
 
-/* Wi-Fi chip (C6) firmware from the card: /sd/update/c6.bin, offered first by Settings > Update */
-#define C6_FILE "/sd/update/c6.bin"
+/* Wi-Fi chip (C6) firmware from the card or a USB drive: update/c6.bin, offered first by Settings > Update */
 static bool s_c6_updating;
 
 static void on_c6_install(lv_event_t *ev)
 {
+    char file[32];
+    if (!lx_update_find(LX_UPDATE_C6_FILE, file, sizeof(file))) {   /* the drive was pulled meanwhile */
+        upd_close();
+        upd_message(LV_SYMBOL_WARNING "  Wi-Fi chip update", "The firmware file is gone.");
+        return;
+    }
     lv_msgbox_close(s_upd_box);
     s_upd_box = lv_msgbox_create(NULL);         /* no buttons: it ends in a restart or an error */
     lv_msgbox_add_title(s_upd_box, LV_SYMBOL_WIFI "  Wi-Fi chip update");
@@ -3265,7 +3254,7 @@ static void on_c6_install(lv_event_t *ev)
     focus_clear_list();
     s_focused = NULL;
     s_c6_updating = true;
-    lx_net_c6_update(C6_FILE);
+    lx_net_c6_update(file);
 }
 
 static void c6_tick(void)
@@ -3312,15 +3301,15 @@ static void c6_ask(const char *ver, lv_event_cb_t on_yes)
 /* true when it showed something about the card's C6 image */
 static bool c6_offer(void)
 {
-    struct stat st;
-    if (stat(C6_FILE, &st) != 0) return false;
+    char file[32];
+    if (!lx_update_find(LX_UPDATE_C6_FILE, file, sizeof(file))) return false;
     char ver[33], why[96], text[200];
     if (!lx_c6_update_supported()) {
         upd_message("Wi-Fi chip update", "This board can't update its Wi-Fi chip.");
         return true;
     }
-    if (!lx_c6_check_image(C6_FILE, ver, sizeof(ver), why, sizeof(why))) {
-        snprintf(text, sizeof(text), "%s is not usable:\n%s", C6_FILE, why);
+    if (!lx_c6_check_image(file, ver, sizeof(ver), why, sizeof(why))) {
+        snprintf(text, sizeof(text), "%s is not usable:\n%s", file, why);
         upd_message(LV_SYMBOL_WARNING "  Wi-Fi chip update", text);
         return true;
     }
@@ -3952,7 +3941,7 @@ static void poll_stick_navigation(void)
     }
 }
 
-/* Select + Y anywhere: the visible picture, landscape, as a BMP on the card */
+/* Select + Y anywhere: the visible picture, landscape, as a BMP on the card or a USB drive */
 static void screenshot(void)
 {
     lx_comp_screenshot(NULL, 0);
@@ -4130,7 +4119,7 @@ static void autostart_begin(void)
     s_auto_pending = s_auto[0] ? !strncmp(s_auto, "/usb", 4) && stat(s_auto, &st) != 0 : !bsp_sdcard_mounted();
     if (!s_auto[0] || (s_auto_pending && esp_timer_get_time() < AUTOSTART_USB_US)) return;   /* autostart_look */
     esp_reset_reason_t why = esp_reset_reason();
-    const char *skip = stat(s_auto, &st) != 0 ? "the app is not on the card"
+    const char *skip = stat(s_auto, &st) != 0 ? "the app is not there"
                      : s_crash_box ? "the app crashed last time"
                      : why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT ||
                        why == ESP_RST_WDT ? "the launcher restarted after an error" : NULL;

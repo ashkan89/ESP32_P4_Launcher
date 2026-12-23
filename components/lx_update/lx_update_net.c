@@ -23,6 +23,9 @@
  * against another server: one file, either shape; a URL ending in latest2.json falls back to the
  * latest.json beside it, as the release's does.
  */
+#include "lx_cfg.h"
+#include "lx_common.h"
+#include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "lx_update.h"
 #include "lx_http.h"
@@ -44,12 +47,13 @@ static const char *TAG = "lx_update";
 
 #define MANIFEST_URL  "https://github.com/giltal/ESP32_P4_Launcher/releases/latest/download/latest.json"
 #define MANIFEST2_URL "https://github.com/giltal/ESP32_P4_Launcher/releases/latest/download/latest2.json"
-#define URL_OVERRIDE  "/sd/update/ota_url.txt"
-#define TMP_FILE      "/sd/update/launcher.tmp"
+#define URL_OVERRIDE  "update/ota_url.txt"     /* these on the SD card, else a USB drive */
+#define TMP_FILE      "update/launcher.tmp"
 /* Launchers up to 0.38 read only 4096 bytes: a longer latest.json is cut and reads as "not valid"
  * (make_release.py keeps it under that) */
 #define MANIFEST_MAX  (64 * 1024)                  /* in PSRAM while it is read */
 #define CHUNK         4096
+#define IO_BUF        (64 * 1024)
 
 static volatile lx_online_state_t s_state;
 static volatile int s_percent;
@@ -77,8 +81,9 @@ static void fail(const char *text)
 
 static void check_task(void *arg)
 {
-    char url[256];
-    lx_http_url(url, sizeof(url), URL_OVERRIDE, MANIFEST2_URL);
+    char url[256], over[32];
+    lx_update_find(URL_OVERRIDE, over, sizeof(over));
+    lx_http_url(url, sizeof(url), over, MANIFEST2_URL);
     /* The old file beside it: the release's, or a test URL's when it names latest2.json */
     char old[sizeof(url)] = "";
     size_t n = strlen(url), k = strlen("latest2.json");
@@ -149,11 +154,22 @@ static void download_task(void *arg)
 {
     bool c6 = arg != NULL;
     const char *url = c6 ? s_c6_url : s_url, *want = c6 ? s_c6_sha : s_sha;
-    const char *dest = c6 ? LX_UPDATE_C6_FILE : LX_UPDATE_FILE;
+    char vol[8], dir[16], tmp[32], dest[32];
+    if (!lx_volume(vol, sizeof(vol))) {
+        fail("Insert an SD card or a USB drive for the download.");
+        vTaskDelete(NULL);
+        return;
+    }
+    snprintf(dir, sizeof(dir), "%s/update", vol);
+    snprintf(tmp, sizeof(tmp), "%s/" TMP_FILE, vol);
+    snprintf(dest, sizeof(dest), "%s/%s", vol, c6 ? LX_UPDATE_C6_FILE : LX_UPDATE_FILE);
     long size = c6 ? s_c6_size : s_size;
-    mkdir("/sd/update", 0775);
+    mkdir(dir, 0775);
     uint8_t *buf = malloc(CHUNK);
-    FILE *f = fopen(TMP_FILE, "wb");
+    FILE *f = fopen(tmp, "wb");
+    /* 64 KB writes: a USB drive is slow with many small ones */
+    void *iobuf = heap_caps_aligned_alloc(LX_CACHE_LINE, IO_BUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (f && iobuf) setvbuf(f, iobuf, _IOFBF, IO_BUF);
     esp_http_client_handle_t c = lx_http_new(url);
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -172,7 +188,8 @@ static void download_task(void *arg)
     uint8_t hash[32];
     mbedtls_sha256_finish(&sha, hash);
     mbedtls_sha256_free(&sha);
-    if (f) fclose(f);
+    if (f && fclose(f) != 0) ok = false;
+    heap_caps_free(iobuf);
     free(buf);
     if (c) {
         esp_http_client_close(c);
@@ -181,15 +198,15 @@ static void download_task(void *arg)
     char hex[65];
     for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", hash[i]);
     if (!ok || got != size) {
-        remove(TMP_FILE);
+        remove(tmp);
         fail("The download did not finish.");
     } else if (strcasecmp(hex, want) != 0) {
-        remove(TMP_FILE);
+        remove(tmp);
         fail("The download is damaged (SHA-256 mismatch).");
     } else {
         remove(dest);
-        rename(TMP_FILE, dest);
-        s_state = c6 ? LX_ONLINE_C6_READY : LX_ONLINE_READY;
+        if (rename(tmp, dest) != 0) fail("The download could not be saved.");
+        else s_state = c6 ? LX_ONLINE_C6_READY : LX_ONLINE_READY;
     }
     vTaskDelete(NULL);
 }

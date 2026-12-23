@@ -9,9 +9,12 @@
 #include <stddef.h>
 #include "esp_err.h"
 
-#define LX_UPDATE_FILE  "/sd/update/launcher.bin"
-#define LX_UPDATE_DONE  "/sd/update/launcher.done"
-#define LX_UPDATE_USB   "/usb/update/launcher.bin"     /* the same on a USB drive (the SD card's wins) */
+/* On the SD card, else on a USB drive (/usb../usb3): the first that has the file */
+#define LX_UPDATE_FILE  "update/launcher.bin"
+#define LX_UPDATE_C6_FILE  "update/c6.bin"
+
+/* The full path of LX_UPDATE_FILE or LX_UPDATE_C6_FILE; false (out empty): on no volume. 32 bytes are enough. */
+bool lx_update_find(const char *file, char *out, size_t size);
 
 /* Mark the running image good (no-op unless it is on probation). */
 void lx_update_confirm(void);
@@ -19,7 +22,7 @@ void lx_update_confirm(void);
 /* True when the running image came back from a failed update this boot. */
 bool lx_update_rolled_back(void);
 
-/* True if LX_UPDATE_FILE, else LX_UPDATE_USB, is a launcher for this chip with another version;
+/* True if LX_UPDATE_FILE is a launcher for this chip with another version;
  * lx_update_install() then installs that file. */
 bool lx_update_available(char *version, size_t len);
 
@@ -45,7 +48,6 @@ typedef enum {
 
 /* The release's Wi-Fi chip (ESP32-C6) firmware for this board, from the last check:
  * its version, "" if the release has none. Downloaded by lx_update_online_download_c6(). */
-#define LX_UPDATE_C6_FILE  "/sd/update/c6.bin"
 const char *lx_update_online_c6_version(void);
 void lx_update_online_download_c6(void);
 

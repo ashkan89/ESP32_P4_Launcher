@@ -480,12 +480,15 @@ static void put_abort(void)
     s_put_transport = DL_TRANSPORT_SERIAL;
 }
 
-/* Changes to /sd/apps made over DevLink: the home screen rescans when this moves */
+/* Changes to an apps folder (SD card or USB drive) made over DevLink: the home screen rescans when this moves */
 static volatile uint32_t s_app_changes;
 
 static void note_change(const char *path)
 {
-    if (path && strncmp(path, "/sd/apps", 8) == 0) s_app_changes++;
+    if (!path) return;
+    if (strncmp(path, "/usb", 4) == 0) path += path[4] >= '0' && path[4] <= '3' ? 5 : 4;
+    else if (strncmp(path, "/sd", 3) == 0) path += 3;
+    if (strncmp(path, "/apps", 5) == 0) s_app_changes++;
 }
 
 uint32_t lx_devlink_app_changes(void)

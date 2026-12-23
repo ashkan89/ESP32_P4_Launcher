@@ -13,11 +13,12 @@ Status: Multi-device mounts are implemented in this PR. The three-device floppy/
 | Where | What |
 |---|---|
 | Apps | Nothing new: the FS service opens any path, e.g. `/usb/roms/nes/game.nes` or `/usb2/ATOMINST/DUKE3D.GRP` |
-| File browser (`papp_ui_pick_file`, the emulators) | A **USB / Disc** button in the footer (touch, or F2 on a keyboard) while media is available and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
+| File browser (`papp_ui_pick_file`, the emulators) | A **USB / Disc** button in the footer (touch, or F2 on a keyboard) while media is available and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. With no SD card it opens on the USB drive. Saves stay on the SD card (`save_dir`) |
 | Files app | Two independent panes with SD and per-device USB selectors. Each attached stick, floppy, CD or DVD appears separately, so the panes can browse/copy between different devices and SD. ISO9660 discs are read-only; writable FAT media allow copying in either direction. |
 | Home screen | The SD panel's third line shows `USB 12.3 GB free` (green), or why a drive isn't mounted (orange) |
 | Settings | An info line (label, free space, high or full speed), device count, and an **Eject USB media** button |
-| Launcher update | `/usb/update/launcher.bin` is offered like `/sd/update/launcher.bin` (the SD card's wins), at boot and when the drive is plugged in on the home screen |
+| No SD card | The launcher's own files go to the first USB drive (`lx_volume`, settings `lx_cfg_path`): favorites and recent files, screenshots, crash reports, unpacked `.gba` zips, online updates (`update/`), last used app, new folders; a drive plugged in later is looked at again. Not `usb_full_speed.txt` (read before a drive mounts), nor what apps save under `/sd` themselves |
+| Launcher update | `/usb/update/launcher.bin` (also `/usb1`..`/usb3`) is offered like `/sd/update/launcher.bin` (the SD card's wins), at boot and when the drive is plugged in on the home screen |
 | Wi-Fi file manager | **SD card** / **USB drive** buttons at the top |
 | DevLink | `info.usb_drive` remains as the primary-drive compatibility field; `info.usb_drives` lists each mounted/present device and its root path. `ls /usb2`, `get`, and `put` work like SD paths |
 
