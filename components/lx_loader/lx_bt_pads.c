@@ -7,7 +7,7 @@
  *   (12.5 % of the radio, rotating over the saved BLE pads, each request ~30 s) until it answers.
  *
  * A pad is picked from the Bluetooth screen's scan (lx_bt_speaker_scan: inquiry + BLE scan), paired
- * and saved in /sd/config/bt_pads.txt: one "addr name" line per Classic pad, "addr le<type> name" per
+ * and saved in /sd/config/bt_pads.txt (no SD card: on a USB drive): one "addr name" line per Classic pad, "addr le<type> name" per
  * BLE pad. Bluedroid keeps the bonds (and the Classic pads' HID descriptors) in its NVS store.
  *
  * Reports go to the input manager (lx_input_hidpad_*), which reads them by model or by the HID
@@ -41,7 +41,7 @@
 
 static const char *TAG = "lx_bt_pad";
 
-#define CFG_FILE    "/sd/config/bt_pads.txt"
+#define CFG_FILE    "bt_pads.txt"      /* in /sd/config, or on a USB drive: lx_bt_cfg_path */
 #define TICK_MS     2000
 #define PAIR_MS     40000   /* from the connect request: a DualShock 4 answered after 25 s */
 #define SETUP_MS    20000       /* BLE: encryption + reading the pad's HID service */
@@ -116,9 +116,14 @@ static const char *addr_str(const uint8_t *a)
 
 static void cfg_save(void)
 {
-    if (!s_nsaved) { remove(CFG_FILE); return; }
-    FILE *f = fopen(CFG_FILE, "w");
-    if (!f) { ESP_LOGW(TAG, "cannot write " CFG_FILE); return; }
+    char path[40];
+    bool found = lx_bt_cfg_path(CFG_FILE, s_nsaved > 0, path, sizeof(path));
+    if (!s_nsaved) {
+        if (found) remove(path);
+        return;
+    }
+    FILE *f = found ? fopen(path, "w") : NULL;
+    if (!f) { ESP_LOGW(TAG, "cannot write " CFG_FILE "%s", found ? "" : ": no SD card or USB drive"); return; }
     for (int i = 0; i < s_nsaved; i++) {
         if (s_saved[i].ble) fprintf(f, "%s le%u %s\n", addr_str(s_saved[i].addr), s_saved[i].atype, s_saved[i].name);
         else fprintf(f, "%s %s\n", addr_str(s_saved[i].addr), s_saved[i].name);
@@ -128,7 +133,8 @@ static void cfg_save(void)
 
 static void cfg_load(void)
 {
-    FILE *f = fopen(CFG_FILE, "r");
+    char path[40];
+    FILE *f = lx_bt_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
     if (!f) return;
     char line[96];
     unsigned a[6];
@@ -974,6 +980,15 @@ void lx_bt_pads_init(void)
     if (s_timer) xTimerStart(s_timer, 0);
 }
 
+void lx_bt_pads_look(void)
+{
+    if (s_nsaved) return;
+    cfg_load();
+    if (!s_nsaved) return;
+    ESP_LOGI(TAG, "%d saved pad%s on the USB drive", s_nsaved, s_nsaved == 1 ? "" : "s");
+    hold_job(NULL);
+}
+
 /* ── API (UI task) ──────────────────────────────────────────────────────── */
 
 static void pair_job(void *a)
@@ -1095,6 +1110,7 @@ const char *lx_bt_pads_error(void) { return s_err; }
 
 #include "lx_bt_priv.h"
 void lx_bt_pads_init(void) {}
+void lx_bt_pads_look(void) {}
 void lx_bt_pads_stack_up(void) {}
 void lx_bt_pads_stack_down(void) {}
 void lx_bt_pads_dongle(bool present) { (void)present; }

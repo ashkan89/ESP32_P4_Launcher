@@ -44,6 +44,18 @@ static inline bool lx_stack_to_psram(uint32_t stack)
     return false;
 #endif
 }
+
+/* Would giving an app this much FAST memory (its FAST region or a PAPP_MEM_FAST block) leave less than 40 KB of internal RAM?
+ * ESP32-S31 only, for the same reason. Blocks under 1 KB always pass: apps' locks and queues have no fallback. */
+static inline bool lx_fast_refused(size_t size)
+{
+#if CONFIG_IDF_TARGET_ESP32S31
+    return size >= 1024 && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < size + 40 * 1024;
+#else
+    (void)size;
+    return false;
+#endif
+}
 void     lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *leaked_files);
 void     lx_svc_request_exit(void);
 #define LX_FILE_BUF_SIZE (16 * 1024)

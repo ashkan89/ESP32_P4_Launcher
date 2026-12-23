@@ -290,6 +290,10 @@ static void *mem_alloc(size_t size, uint32_t caps, size_t align)
         if (align < LX_CACHE_LINE) align = LX_CACHE_LINE;
         size = LX_CACHE_ROUND(size);         /* PPA/DMA want whole cache lines */
     }
+    if ((caps & PAPP_MEM_FAST) && lx_fast_refused(size)) {      /* as if internal RAM were full */
+        SVC_LEAVE();
+        return NULL;
+    }
     bool no_pref = !(caps & (PAPP_MEM_FAST | PAPP_MEM_LARGE));
     if (no_pref && (c & MALLOC_CAP_INTERNAL) && internal_low(size))
         c ^= MALLOC_CAP_SPIRAM | MALLOC_CAP_INTERNAL;   /* keep the launcher's floor */

@@ -281,13 +281,13 @@ static esp_err_t load_image(app_t *a, image_source_t *source, char *err, size_t 
      * otherwise right after SLOW in the same PSRAM block (correct, slower). */
     size_t fast_total = ALIGN_UP(h->fast_image_size + h->fast_bss_size, CACHE_LINE);
     size_t slow_total = ALIGN_UP(h->image_size + h->bss_size, CACHE_LINE);
-    if (fast_total && fast_total <= CONFIG_LX_APP_FAST_MAX_KB * 1024u)
+    if (fast_total && fast_total <= CONFIG_LX_APP_FAST_MAX_KB * 1024u && !lx_fast_refused(fast_total))
         a->fast_sram = heap_caps_aligned_alloc(CACHE_LINE, fast_total,
                                                MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL);   /* not 8BIT: heap refuses EXEC+8BIT */
     if (fast_total && !a->fast_sram)
         ESP_LOGW(TAG, "FAST region (%u B) goes to PSRAM: %s", (unsigned)fast_total,
                  fast_total > CONFIG_LX_APP_FAST_MAX_KB * 1024u ? "over CONFIG_LX_APP_FAST_MAX_KB"
-                                                                : "no executable internal SRAM free");
+                                                                : "too little internal SRAM free");
 
     a->alloc = ALIGN_UP(slow_total + (a->fast_sram ? 0 : fast_total), MMU_PAGE_SIZE);
     a->buf = heap_caps_aligned_alloc(MMU_PAGE_SIZE, a->alloc, MALLOC_CAP_SPIRAM);

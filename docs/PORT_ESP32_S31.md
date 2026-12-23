@@ -30,7 +30,8 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 | Microphone | not tried |
 | Ethernet (IP101) | works: 29 Mbit/s down, 46-63 up, HTTPS 15 down; used before Wi-Fi |
 | Bluetooth LE for apps | works: `ble_test` as central and as peripheral against a P4 board, all checks pass; Wi-Fi beside it too |
-| Bluetooth speaker, Bluetooth gamepads | built in (same code as with a USB dongle on the P4), not tried with a device |
+| Bluetooth gamepads | an 8BitDo Ultimate 2C (BLE) works; the list is saved on the SD card, else on the USB drive (/usb/config) |
+| Bluetooth speaker | built in (same code as with a USB dongle on the P4), not tried with a device; saved like the gamepads |
 | ESP-NOW, battery, app header pins, camera, HIDD, USB SD mode | not there yet; apps get "unsupported" |
 
 ## What differs from the P4
@@ -58,9 +59,14 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 - Internal RAM is the tight part: 116-120 KB free at the home screen, and Bluetooth takes ~66 KB while it runs. An app with
   Bluetooth, Wi-Fi and three threads once went down to 35 bytes. Hence: plain `malloc` from 2 KB goes to PSRAM (16 KB on the
   P4), fewer Wi-Fi and Bluetooth buffers, no radio sleep code in IRAM, and app stacks go to PSRAM when they would leave less
-  than 100 KB (`lx_stack_to_psram`). The same app now keeps 30-37 KB. `min_internal` in `info` reads far too low here (IDF
+  than 100 KB (`lx_stack_to_psram`). The same app now keeps 30-37 KB. FAST memory (an app's FAST region, `PAPP_MEM_FAST`
+  blocks from 1 KB) is refused when it would leave less than 40 KB (`lx_fast_refused`): SNES with Bluetooth on went down to
+  15.7 KB, now 39.7 KB. It costs no speed: SNES runs at 59-60 fps and NES shows 39.8 fps (the panel's 40 Hz) with FAST in
+  either memory. `min_internal` in `info` reads far too low here (IDF
   adds up each heap region's own minimum): poll `free_internal` instead.
-- After one JTAG reset (of ~25) the board ran but DevLink got no bytes over USB; the next reset cured it. Not explained.
+- After `papp_dev.py reboot` (2 of 2; once after a JTAG reset too) DevLink looks dead although the board runs: commands arrive
+  and are carried out, but no reply leaves (USB-Serial-JTAG: `serial_in_ep_data_free` stays 0, no IN_EMPTY interrupt; setting
+  `wr_done` by hand does not help). A full reset (RESET, or the LP watchdog over JTAG) cures it. Cause not found.
 - IDF 6: `json` and `usb` are managed components, mbedTLS 4 (PSA random numbers, private `sha256.h`: `lx_sha256.h`). The
   stock USB host claims whole interfaces only (`claim_endpoint` in lx_svc_usbh.c falls back to that).
 

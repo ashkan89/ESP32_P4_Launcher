@@ -40,7 +40,7 @@
 
 static const char *TAG = "lx_bt_spk";
 
-#define CFG_FILE   "/sd/config/bt_speaker.txt"
+#define CFG_FILE    "bt_speaker.txt"      /* in /sd/config, or on a USB drive: lx_bt_cfg_path */
 #define RETRY_MS   10000        /* timer tick; calls are whole ticks apart */
 #define PAGE_LONG  0x2000       /* page timeout, 0.625 ms slots: 5.12 s, nothing else connected */
 #define PAGE_SHORT 0x1000       /* 2.56 s: a controller is connected */
@@ -85,9 +85,14 @@ static void start_job(void *a);
 
 static void cfg_save(void)
 {
-    if (!s_saved) { remove(CFG_FILE); return; }
-    FILE *f = fopen(CFG_FILE, "w");
-    if (!f) { ESP_LOGW(TAG, "cannot write " CFG_FILE); return; }
+    char path[40];
+    bool found = lx_bt_cfg_path(CFG_FILE, s_saved, path, sizeof(path));
+    if (!s_saved) {
+        if (found) remove(path);
+        return;
+    }
+    FILE *f = found ? fopen(path, "w") : NULL;
+    if (!f) { ESP_LOGW(TAG, "cannot write " CFG_FILE "%s", found ? "" : ": no SD card or USB drive"); return; }
     fprintf(f, "addr=%02X:%02X:%02X:%02X:%02X:%02X\nname=%s\non=%d\n",
             s_addr[0], s_addr[1], s_addr[2], s_addr[3], s_addr[4], s_addr[5], s_name, s_on ? 1 : 0);
     fclose(f);
@@ -95,7 +100,8 @@ static void cfg_save(void)
 
 static void cfg_load(void)
 {
-    FILE *f = fopen(CFG_FILE, "r");
+    char path[40];
+    FILE *f = lx_bt_cfg_path(CFG_FILE, false, path, sizeof(path)) ? fopen(path, "r") : NULL;
     if (!f) return;
     char line[96];
     unsigned a[6];
@@ -555,6 +561,15 @@ void lx_bt_speaker_init(void)
     s_retry = xTimerCreate("bt_spk", pdMS_TO_TICKS(RETRY_MS), pdTRUE, NULL, retry_tick);
     if (s_retry) xTimerStart(s_retry, 0);
     if (s_saved) ESP_LOGI(TAG, "saved speaker %s (%s)", s_name, s_on ? "on" : "off");
+}
+
+void lx_bt_speaker_look(void)
+{
+    if (s_saved) return;
+    cfg_load();
+    if (!s_saved) return;
+    ESP_LOGI(TAG, "saved speaker %s (%s) on the USB drive", s_name, s_on ? "on" : "off");
+    connect_job(NULL);
 }
 
 /* A connect attempt pages the speaker for up to ~5 s; the dongle refuses an inquiry or another

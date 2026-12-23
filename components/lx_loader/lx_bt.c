@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "lx_bt_priv.h"
 #include "lx_input.h"
 #include "esp_attr.h"
@@ -17,6 +18,7 @@
 #include "esp_bt_device.h"
 #include "lx_net.h"
 #include "lx_c6.h"
+#include "lx_usbdisk.h"
 #include "bsp.h"
 #include "esp_log.h"
 #if LX_BT_NATIVE
@@ -142,6 +144,49 @@ void lx_bt_post(void (*fn)(void *), void *arg)
 {
     job_t j = { .post = fn, .arg = arg };
     if (s_jobq) xQueueSend(s_jobq, &j, pdMS_TO_TICKS(100));
+}
+
+/* ── Saved lists: SD card, else a USB drive ─────────────────────────────── */
+
+bool lx_bt_cfg_path(const char *file, bool write, char *out, size_t size)
+{
+    static const char *const k_usb[] = { "/usb", "/usb1", "/usb2", "/usb3" };
+    struct stat st;
+    if (bsp_sdcard_mounted()) {
+        if (write) mkdir("/sd/config", 0775);
+        snprintf(out, size, "/sd/config/%s", file);
+        return true;
+    }
+    for (int pass = 0; pass <= (int)write; pass++) {        /* where it is already, then any drive */
+        for (size_t i = 0; i < sizeof(k_usb) / sizeof(k_usb[0]); i++) {
+            snprintf(out, size, "%s/config", k_usb[i]);
+            if (pass) {
+                mkdir(out, 0775);
+                if (stat(out, &st) != 0) continue;
+            }
+            snprintf(out, size, "%s/config/%s", k_usb[i], file);
+            if (pass || stat(out, &st) == 0) return true;
+        }
+    }
+    return false;
+}
+
+static void look_job(void *a)
+{
+    (void)a;
+    lx_bt_speaker_look();
+    lx_bt_pads_look();
+}
+
+/* USB drives mount after start-up (or are plugged in later): look there once per mount */
+static void look_tick(TimerHandle_t t)
+{
+    (void)t;
+    static uint32_t seen;
+    uint32_t gen = lx_usbdisk_generation();
+    if (gen == seen) return;
+    seen = gen;
+    if (!bsp_sdcard_mounted()) lx_bt_post(look_job, NULL);
 }
 
 #if !LX_BT_NATIVE
@@ -445,6 +490,8 @@ void lx_bt_init(void)
     lx_bt_pads_init();
     lx_bt_usb_init();
     TimerHandle_t t = xTimerCreate("bt_afh", pdMS_TO_TICKS(10000), pdTRUE, NULL, afh_tick);
+    if (t) xTimerStart(t, 0);
+    t = xTimerCreate("bt_look", pdMS_TO_TICKS(2000), pdTRUE, NULL, look_tick);
     if (t) xTimerStart(t, 0);
     lx_bt_testpad_init();
 }

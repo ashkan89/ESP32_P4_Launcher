@@ -658,7 +658,7 @@ need other files, not included.
 
 **Speaker** (`lx_bt_speaker.c`, Settings → Speaker on the home screen). Scan (general inquiry, ~13 s; audio
 devices by class of device first), pick, pair (SSP "just works", legacy PIN 0000), A2DP source with
-Bluedroid's SBC encoder. The chosen speaker is kept in `/sd/config/bt_speaker.txt` (`addr=`, `name=`, `on=`);
+Bluedroid's SBC encoder. The chosen speaker is kept in `/sd/config/bt_speaker.txt` (`addr=`, `name=`, `on=`; without an SD card in `/config` on a USB drive, `lx_bt_cfg_path`);
 while it is on and a dongle is present the launcher keeps the stack and calls it after 10, 20, 40, then every
 60 s. The board is connectable but not discoverable, so a speaker switched on later can reconnect by itself. The home
 status bar shows the Bluetooth symbol and the speaker's name while it is connected, and the "System ready"
@@ -675,7 +675,7 @@ Wireless, 8BitDo BLE mode) use a small HID-over-GATT client: encrypt, read the r
 references, subscribe; reports (prefixed with the report id when the map has ids) go to `lx_input_hidpad`,
 so a Bluetooth pad is a player like a USB one. Bluedroid has no background LE connections, so one low-duty
 direct connection request (scan window 12.5 %) stays pending, rotating over the saved BLE pads, ~30 s each.
-Saved in `/sd/config/bt_pads.txt` (`addr name`, BLE: `addr le<type> name`); bonds in Bluedroid's NVS store.
+Saved in `/sd/config/bt_pads.txt` (or on a USB drive, as the speaker; `addr name`, BLE: `addr le<type> name`); bonds in Bluedroid's NVS store.
 
 **Speaker and pads together.** Nothing is switched off while a device is connected. The one conflict: while
 the CSR8510 pages an absent speaker it carries no LE data at all, so every BLE pad's reports stop for the whole

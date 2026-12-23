@@ -14,6 +14,10 @@ void lx_bt_post(void (*fn)(void *), void *arg);     /* does not wait */
 void lx_bt_transport_lost(void);                    /* the dongle went away under the stack */
 bool lx_bt_app_holds(void);                         /* an app has the stack (its BLE interface) */
 
+/* Where a saved list ("bt_pads.txt") is: /sd/config, or without an SD card /config on a USB drive (the one
+ * that has it; write: else the first one). False: nowhere. A drive that mounts later: lx_bt_*_look. */
+bool lx_bt_cfg_path(const char *file, bool write, char *out, size_t size);
+
 /* BLE GAP and GATT client events: Bluedroid takes one callback of each, lx_bt.c hands every event
  * to each of these (registered once, they stay across stack restarts). GATT client handlers check
  * gattc_if: each registers its own app. */
@@ -43,11 +47,14 @@ void lx_bt_speaker_wait_page(void);                 /* lx_bt task: until a conne
 bool lx_bt_speaker_paging(void);                    /* a call to the speaker pages now (no LE connection requests then) */
 bool lx_bt_speaker_scanning(void);                  /* the pairing scan (inquiry + BLE) runs */
 
+void lx_bt_speaker_look(void);                      /* lx_bt task: a USB drive mounted, no SD card: saved there? */
+
 /* lx_bt_testpad.c (build with -DLX_BT_TESTPAD=1): this board poses as a BLE gamepad */
 void lx_bt_testpad_init(void);
 
 /* lx_bt_pads.c */
 void lx_bt_pads_init(void);
+void lx_bt_pads_look(void);                         /* as lx_bt_speaker_look */
 bool lx_bt_pads_owns(const uint8_t *bda);           /* a pad's link (BLE): not the app's */
 bool lx_bt_pads_pin(const uint8_t *bda, uint8_t *pin, uint8_t *len);   /* a Wii Remote's PIN: true + 6 bytes */
 void lx_bt_pads_app(bool active);                   /* lx_bt task: an app takes / lets go of BLE */
