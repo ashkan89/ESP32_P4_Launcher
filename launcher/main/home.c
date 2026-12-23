@@ -41,6 +41,7 @@
 #include "lx_devlink.h"
 #include "lx_usbdisk.h"
 #include "lx_cfg.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 
 #include <ctype.h>
@@ -136,6 +137,7 @@ static int home_battery_mv(void)
     return bsp_battery_mv();
 }
 static lv_obj_t *s_dev_switch;
+static lv_obj_t *s_boost_switch; /* boards with bsp_cpu_boost_mhz() only */
 static lv_obj_t *s_auto_btn, *s_auto_val;     /* Settings: the app started at boot */
 static void on_auto_click(lv_event_t *ev);
 static void autostart_show(void);
@@ -1228,6 +1230,67 @@ static void on_bat_switch(lv_event_t *ev)
     refresh_info();
 }
 
+/* Settings "360 MHz" (bsp_cpu_boost): NVS "cpuboost" = on, "cpub_try" = switched on and not yet run for 10 s.
+ * An error restart, or a start that finds cpub_try, turns it off: a board that can't take it always comes back. */
+static void boost_save(bool on, bool trying)
+{
+    nvs_handle_t h;
+    if (nvs_open("launcher", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u8(h, "cpuboost", on);
+    nvs_set_u8(h, "cpub_try", trying);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void boost_proven_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(10000));
+    nvs_handle_t h;
+    if (nvs_open("launcher", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "cpub_try", 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    vTaskDelete(NULL);
+}
+
+static bool boost_on(void)
+{
+    boost_save(true, true);
+    if (bsp_cpu_boost(true) != ESP_OK ||
+        xTaskCreate(boost_proven_task, "boost", 3072, NULL, 2, NULL) != pdPASS) {
+        bsp_cpu_boost(false);
+        boost_save(false, false);
+        return false;
+    }
+    return true;
+}
+
+static void boost_at_start(bool on, bool trying)
+{
+    if (!on || !bsp_cpu_boost_mhz()) return;
+    esp_reset_reason_t why = esp_reset_reason();
+    if (trying || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+        why == ESP_RST_BROWNOUT) {
+        ESP_LOGW(TAG, "CPU boost turned off: %s", trying ? "the last start with it did not last 10 s"
+                                                         : "the launcher restarted after an error");
+        boost_save(false, false);
+        return;
+    }
+    boost_on();
+}
+
+static void on_boost_switch(lv_event_t *ev)
+{
+    if (!lv_obj_has_state(s_boost_switch, LV_STATE_CHECKED)) {
+        bsp_cpu_boost(false);
+        boost_save(false, false);
+    } else if (!boost_on()) {
+        lv_obj_remove_state(s_boost_switch, LV_STATE_CHECKED);
+    }
+    refresh_info();
+}
+
 /* ── Wi-Fi screens ───────────────────────────────────────────── */
 
 static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_tz, *s_wifi_chip;
@@ -2052,13 +2115,15 @@ static void build_settings(void)
     lv_obj_set_pos(s_auto_btn, 460, 6);
     /* A board that can't tell whether a battery is fitted asks here (the 7": s_dx = 224 leaves room) */
     const bool bat_ask = (bsp_info()->caps & BSP_CAP_BATTERY_ASK) && s_dx >= 200;
-    lv_obj_set_size(s_auto_btn, bat_ask ? 280 : 280 + s_dx, 40);
+    /* ... and one with a faster CPU speed has its switch in the same place */
+    const bool boost = !bat_ask && bsp_cpu_boost_mhz() && s_dx >= 200;
+    lv_obj_set_size(s_auto_btn, bat_ask || boost ? 280 : 280 + s_dx, 40);
     lv_obj_set_style_bg_color(s_auto_btn, C_BLUE, 0);
     lv_obj_set_style_outline_width(s_auto_btn, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_auto_btn, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(s_auto_btn, 3, LV_STATE_FOCUSED);
     s_auto_val = label(s_auto_btn, &lv_font_montserrat_20, C_TEXT, "");
-    lv_obj_set_width(s_auto_val, bat_ask ? 260 : 260 + s_dx);
+    lv_obj_set_width(s_auto_val, bat_ask || boost ? 260 : 260 + s_dx);
     lv_label_set_long_mode(s_auto_val, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_auto_val, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_auto_val);
@@ -2074,6 +2139,19 @@ static void build_settings(void)
         lv_obj_set_style_outline_pad(s_bat_switch, 6, LV_STATE_FOCUSED);
         if (s_bat_fitted) lv_obj_add_state(s_bat_switch, LV_STATE_CHECKED);
         lv_obj_add_event_cb(s_bat_switch, on_bat_switch, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    if (boost) {
+        char mhz[24];
+        snprintf(mhz, sizeof(mhz), LV_SYMBOL_CHARGE " %d MHz", bsp_cpu_boost_mhz());
+        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, mhz), 760, 14);
+        s_boost_switch = lv_switch_create(dev);
+        lv_obj_set_pos(s_boost_switch, 760 + 128, 10);
+        lv_obj_set_style_bg_color(s_boost_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_width(s_boost_switch, 3, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_color(s_boost_switch, C_ACCENT, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_pad(s_boost_switch, 6, LV_STATE_FOCUSED);
+        if ((int)esp_rom_get_cpu_ticks_per_us() == bsp_cpu_boost_mhz()) lv_obj_add_state(s_boost_switch, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(s_boost_switch, on_boost_switch, LV_EVENT_VALUE_CHANGED, NULL);
     }
     lv_obj_set_style_bg_color(s_dev_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_set_style_outline_width(s_dev_switch, 3, LV_STATE_FOCUSED);
@@ -2501,6 +2579,7 @@ static void settings_focus_list(void)
     focus_add(s_dev_switch);
     focus_add(s_auto_btn);
     if (s_bat_switch) focus_add(s_bat_switch);
+    if (s_boost_switch) focus_add(s_boost_switch);
     focus_add(s_map_btn);
     focus_add(s_wifi_btn);
     if (s_bt_btn) focus_add(s_bt_btn);
@@ -3070,7 +3149,7 @@ static void update_status(lv_timer_t *t)
         lv_obj_set_style_text_color(s_sd_title, ff_sdmmc_bus_fell_back() ? C_ORANGE : C_TEXT, 0);
     }
 
-    snprintf(buf, sizeof(buf), "%d MHz x2", CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+    snprintf(buf, sizeof(buf), "%d MHz x2", (int)esp_rom_get_cpu_ticks_per_us());
     lv_label_set_text(s_sys_cpu, buf);
     snprintf(buf, sizeof(buf), "SRAM %u KB", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     lv_label_set_text(s_sys_sram, buf);
@@ -4353,14 +4432,18 @@ static void home_task(void *arg)
 esp_err_t home_start(void)
 {
     nvs_handle_t h;
+    uint8_t boost = 0, boost_try = 0;
     if (nvs_open("launcher", NVS_READONLY, &h) == ESP_OK) {
         uint8_t v;
+        nvs_get_u8(h, "cpuboost", &boost);
+        nvs_get_u8(h, "cpub_try", &boost_try);
         if (nvs_get_u8(h, "volume", &v) == ESP_OK) s_volume = v;
         if (nvs_get_u8(h, "bright", &v) == ESP_OK) s_brightness = v;
         if (nvs_get_u8(h, "devapps", &v) == ESP_OK) s_show_dev = v;
         if (nvs_get_u8(h, "battery", &v) == ESP_OK) s_bat_fitted = v;
         nvs_close(h);
     }
+    boost_at_start(boost, boost_try);
 
     temperature_sensor_config_t tc = TEMPERATURE_SENSOR_CONFIG_DEFAULT(10, 80);
     if (temperature_sensor_install(&tc, &s_tsens) == ESP_OK) temperature_sensor_enable(s_tsens);

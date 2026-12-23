@@ -55,3 +55,5 @@
 #define bsp_c6_sdio BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_c6_sdio)
 #define bsp_wifi_max_tx_qdbm BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_wifi_max_tx_qdbm)
 #define bsp_brownout_level BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_brownout_level)
+#define bsp_cpu_boost_mhz BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_cpu_boost_mhz)
+#define bsp_cpu_boost BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_cpu_boost)

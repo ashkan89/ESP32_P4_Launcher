@@ -103,6 +103,23 @@ bytes (`LX_PPA_BURST`); with 128 there were far more underruns. The interconnect
 the PSRAM at 200 MHz and the code from PSRAM; we keep 250 MHz and flash. Changing the pixel clock to 36 MHz on the running
 display (a test) left it in a permanent underrun: set it at start-up only.
 
+## CPU at 360 MHz (Settings switch, off by default)
+
+`board_clock.c`, `bsp_cpu_boost()`: the CPU's PLL at 40 MHz x 9 instead of x 8, switched while running. ESP-IDF supports 320 MHz
+at most, so this is overclocking: tested on one board (2026-12-23, desk, chip at 38-47 C). PSRAM (250 MHz) and voltage unchanged.
+
+| | 320 MHz | 360 MHz |
+|---|---|---|
+| CoreMark, 1 / 2 cores | 1144 / 2266 | 1289 / 2547 (+12.5%) |
+| perf_bench 3D (plain C) | 34.8 fps | 37.3 fps (+7%) |
+
+- The flash runs from the same PLL (320 / 4): it moves to the BBPLL (480 / 6) and stays at 80 MHz. The memory and system buses
+  follow the CPU: 180 / 120 MHz, ESP-IDF's limits are 160 / 106.7 (the memory bus divider stops at 2). Ethernet has its own 50 MHz.
+- 5 minutes of integer, float and memory work on both cores, every result compared: 0 errors. Drawing + USB files + Bluetooth scan +
+  sound for 25 s: clean, 0 underruns. 380 and 400 MHz passed 40 s of the same work, so 360 has some margin.
+- Off by itself after an error restart (panic, watchdog, brownout), or when the last start with it did not last 10 s (NVS "cpuboost",
+  "cpub_try"). Before a restart the clocks go back to ESP-IDF's. `papp_dev.py info` shows `cpu_mhz`.
+
 ## Pins (schematic V1.0)
 
 In `boards/guition_s31_7/board/board_pins.h`. Not used yet: touch reset 60, battery voltage 57, BOOT 61.

@@ -31,6 +31,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
@@ -355,6 +356,7 @@ static void h_info(uint16_t seq)
         jcat(&j, ",\"touch\":");
         jstr(&j, touch);
     }
+    jcat(&j, ",\"cpu_mhz\":%d", (int)esp_rom_get_cpu_ticks_per_us());
     if (bsp_display_underruns() >= 0) jcat(&j, ",\"lcd_underruns\":%d", bsp_display_underruns());
     jcat(&j, ",\"caps\":%lu,\"display\":[%u,%u],\"sd\":%s,\"sd_bits\":%d,\"sd_1bit\":%s,\"uptime_ms\":%lld,"
              "\"free_internal\":%u,\"total_internal\":%u,\"min_internal\":%u,\"largest_fast\":%u,\"free_psram\":%u,\"largest_psram\":%u,\"app_state\":\"%s\",\"app\":",
