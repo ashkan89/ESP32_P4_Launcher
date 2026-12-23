@@ -44,6 +44,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,7 +70,7 @@ static const char *TAG = "home";
 /* Paths are capped on purpose; a longer one is cut, not overflowed */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
-#define LAST_APP_FILE "/sd/launcher/last_app.txt"
+#define LAST_APP_FILE "last_app.txt"   /* in <volume>/launcher: new_volume */
 #define APPS_STEP     64           /* the table grows by this many entries (apps + folders) */
 #define MAX_NAME      24           /* folder name */
 #define ICON          88
@@ -358,6 +359,32 @@ static void store_icon(void)
     }
 }
 
+/* The volume for something new: the SD card, else the first USB drive. False: neither */
+static bool new_volume(char *out, size_t size)
+{
+    if (bsp_sdcard_mounted()) {
+        snprintf(out, size, "/sd");
+        return true;
+    }
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info_at(i, &usb);
+        if (!usb.mounted) continue;
+        if (i == 0) snprintf(out, size, "/usb");
+        else snprintf(out, size, "/usb%u", i);
+        return true;
+    }
+    return false;
+}
+
+/* The apps directory an app or folder is in: "/usb/apps/Tools/files/files.papp" -> "/usb/apps" */
+static void apps_root_of(const char *path, char *out, size_t size)
+{
+    const char *a = strstr(path, "/apps/");
+    if (a) snprintf(out, size, "%.*s", (int)(a - path) + 5, path);
+    else snprintf(out, size, APPS_DIR);
+}
+
 static void scan_apps(void)
 {
     community_folder();
@@ -381,7 +408,12 @@ static void scan_apps(void)
     qsort(s_apps, s_napps, sizeof(app_entry_t), app_cmp);
 
     s_last[0] = 0;
-    FILE *f = fopen(LAST_APP_FILE, "r");
+    char vol[8], last_path[48];
+    FILE *f = NULL;
+    if (new_volume(vol, sizeof(vol))) {
+        snprintf(last_path, sizeof(last_path), "%s/launcher/" LAST_APP_FILE, vol);
+        f = fopen(last_path, "r");
+    }
     if (f) {
         if (fgets(s_last, sizeof(s_last), f)) s_last[strcspn(s_last, "\r\n")] = 0;
         fclose(f);
@@ -398,8 +430,14 @@ static void scan_apps(void)
 
 static void remember_last(const char *path)
 {
-    mkdir("/sd/launcher", 0775);
-    FILE *f = fopen(LAST_APP_FILE, "w");
+    char vol[8], file[48];
+    FILE *f = NULL;
+    if (new_volume(vol, sizeof(vol))) {
+        snprintf(file, sizeof(file), "%s/launcher", vol);
+        mkdir(file, 0775);
+        snprintf(file, sizeof(file), "%s/launcher/" LAST_APP_FILE, vol);
+        f = fopen(file, "w");
+    }
     if (f) {
         fprintf(f, "%s\n", path);
         fclose(f);
@@ -2590,8 +2628,12 @@ static void folder_enter(const char *name)
 
 static void folder_leave(void)
 {
-    char path[64];
-    snprintf(path, sizeof(path), APPS_DIR "/%s", s_folder);
+    char path[160] = "";
+    for (int i = 0; i < s_napps; i++)
+        if (s_apps[i].is_folder && strcmp(s_apps[i].name, s_folder) == 0) {
+            snprintf(path, sizeof(path), "%s", s_apps[i].path);
+            break;
+        }
     s_folder[0] = 0;
     home_show(path);
 }
@@ -2776,29 +2818,34 @@ static void on_count_click(lv_event_t *ev)
     name_open("Name of the new folder", "New folder", PW_NEW_FOLDER);
 }
 
-/* Moves the app's directory into a folder ("" = the main page) */
+/* Moves the app's directory into a folder on the same drive ("" = the main page) */
 static void move_app(const char *path, const char *folder)
 {
-    char dir[160], dst[160];
+    char dir[160], dst[160], root[16];
+    apps_root_of(path, root, sizeof(root));
     snprintf(dir, sizeof(dir), "%s", path);
     char *slash = strrchr(dir, '/');
     *slash = 0;
     const char *base = strrchr(dir, '/') + 1;
-    if (folder[0]) snprintf(dst, sizeof(dst), APPS_DIR "/%s/%s", folder, base);
-    else snprintf(dst, sizeof(dst), APPS_DIR "/%s", base);
+    if (folder[0]) snprintf(dst, sizeof(dst), "%s/%s/%s", root, folder, base);
+    else snprintf(dst, sizeof(dst), "%s/%s", root, base);
     struct stat st;
-    bool ok = stat(dst, &st) != 0 && rename(dir, dst) == 0;
+    bool taken = stat(dst, &st) == 0;
+    bool ok = !taken && rename(dir, dst) == 0;
+    if (!ok) ESP_LOGW(TAG, "move %s -> %s: %s", dir, dst, taken ? "already there" : strerror(errno));
     if (ok) autostart_moved(dir, dst);
     home_view(NULL);
-    if (!ok) folder_message("Cannot move the app", "An app with the same directory name is already there.");
+    if (!ok) folder_message("Cannot move the app", taken ? "An app with the same directory name is already there."
+                                                        : "The drive refused it.");
 }
 
 /* Only the empty folder goes: its apps return to the main page, and anything
  * else in it is kept (the folder stays) */
-static void folder_delete(const char *name)
+static void folder_delete(const char *path)
 {
-    char dir[64], src[128], dst[128];
-    snprintf(dir, sizeof(dir), APPS_DIR "/%s", name);
+    char dir[64], src[128], dst[128], root[16];
+    apps_root_of(path, root, sizeof(root));
+    snprintf(dir, sizeof(dir), "%s", path);
     for (;;) {
         DIR *d = opendir(dir);
         if (!d) break;
@@ -2807,7 +2854,7 @@ static void folder_delete(const char *name)
         while ((de = readdir(d))) {
             if (de->d_name[0] == '.' || de->d_type != DT_DIR) continue;
             snprintf(src, sizeof(src), "%s/%s", dir, de->d_name);
-            snprintf(dst, sizeof(dst), APPS_DIR "/%s", de->d_name);
+            snprintf(dst, sizeof(dst), "%s/%s", root, de->d_name);
             break;
         }
         closedir(d);                            /* never rename during readdir */
@@ -2837,7 +2884,18 @@ static void folder_name_done(const char *text)
         folder_message("Cannot use this name", "A name can't be empty, start or end with a dot, or use / \\ : * ? \" < > |");
         return;
     }
-    snprintf(path, sizeof(path), APPS_DIR "/%s", name);
+    char root[16], vol[8];              /* the folder's or the app's drive; else where new things go */
+    if (s_pw_mode == PW_RENAME || s_name_move) {
+        apps_root_of(s_target, root, sizeof(root));
+    } else {
+        if (!new_volume(vol, sizeof(vol))) {
+            folder_message("Cannot create the folder", "There is no SD card or USB drive.");
+            return;
+        }
+        snprintf(root, sizeof(root), "%s/apps", vol);
+        mkdir(root, 0775);
+    }
+    snprintf(path, sizeof(path), "%s/%s", root, name);
     bool same = s_pw_mode == PW_RENAME && strcasecmp(name, s_target_name) == 0;
     struct stat st;
     if (!same && stat(path, &st) == 0) {
@@ -2845,10 +2903,10 @@ static void folder_name_done(const char *text)
         return;
     }
     if (s_pw_mode == PW_RENAME) {
-        if (rename(s_target, path) != 0) folder_message("Cannot rename", "The SD card refused the new name.");
+        if (rename(s_target, path) != 0) folder_message("Cannot rename", "The drive refused the new name.");
         else home_view(path);
     } else if (mkdir(path, 0775) != 0) {
-        folder_message("Cannot create the folder", "The SD card refused it.");
+        folder_message("Cannot create the folder", "The drive refused it.");
     } else if (s_name_move) {
         move_app(s_target, name);
     } else {
@@ -2894,7 +2952,7 @@ static void on_menu_item(lv_event_t *ev)
         menu_add("Cancel", ACT_CLOSE);
         menu_add("Delete", ACT_DELETE_YES);
         break;
-    case ACT_DELETE_YES: folder_delete(s_target_name); break;
+    case ACT_DELETE_YES: folder_delete(s_target); break;
     case ACT_REMOVE: {                          /* asked first: Cancel is focused */
         char dir[160], title[64], text[280];
         if (!store_app_dir(s_target, dir, sizeof(dir))) break;
@@ -2918,11 +2976,15 @@ static void on_menu_item(lv_event_t *ev)
     }
     case ACT_PICK: {
         int n = 2;
+        char root[16], froot[16];               /* folders on the app's own drive: a move is a rename */
+        apps_root_of(s_target, root, sizeof(root));
         for (int i = 0; i < s_napps; i++) n += s_apps[i].is_folder;
         menu_open("Move to folder", NULL, n);
-        for (int i = 0; i < s_napps; i++)
-            if (s_apps[i].is_folder && strcmp(s_apps[i].name, s_folder) != 0)
-                menu_add(s_apps[i].name, ACT_TO_FOLDER + i);
+        for (int i = 0; i < s_napps; i++) {
+            if (!s_apps[i].is_folder || strcmp(s_apps[i].name, s_folder) == 0) continue;
+            apps_root_of(s_apps[i].path, froot, sizeof(froot));
+            if (strcmp(froot, root) == 0) menu_add(s_apps[i].name, ACT_TO_FOLDER + i);
+        }
         menu_add(LV_SYMBOL_PLUS " New folder", ACT_NEW_MOVE);
         menu_add("Cancel", ACT_CLOSE);
         break;
