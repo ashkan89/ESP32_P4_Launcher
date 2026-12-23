@@ -56,6 +56,10 @@ don't leave it: press RESET or replug the board. The same over JTAG: arm the LP 
 - Bluetooth: `lx_bt_native.c` puts the chip's own dual-mode controller where the P4 has a USB dongle (`LX_BT_NATIVE`), so
   apps, speaker and gamepads share one stack. Wi-Fi goes into modem sleep while Bluetooth is on (the two share the radio)
   and back to full power after it.
+- Bluetooth off switch: top right on the Bluetooth screen (`lx_bt_enable`, NVS "bt_off", `papp_dev.py bt on|off`; on by default).
+  A saved gamepad or speaker keeps Bluetooth running all the time; off frees 69 KB of internal RAM at the home screen (54 -> 123 KB,
+  the same after 4 rounds). To the rest it looks like an unplugged dongle: saved gamepads wait, apps get "no BLE". Right after
+  switching off the largest free block is 22-36 KB (the freed RAM is in pieces), after a restart 86 KB.
 - Internal RAM is the tight part: 116-120 KB free at the home screen, and Bluetooth takes ~66 KB while it runs. An app with
   Bluetooth, Wi-Fi and three threads once went down to 35 bytes. Hence: plain `malloc` from 2 KB goes to PSRAM (16 KB on the
   P4), fewer Wi-Fi and Bluetooth buffers, no radio sleep code in IRAM, and app stacks go to PSRAM when they would leave less

@@ -34,6 +34,12 @@ bool        lx_bt_running(void);
 bool        lx_bt_classic(void);                /* running on a dongle */
 uint32_t    lx_bt_generation(void);             /* +1 at every start: callbacks to register again */
 
+/* Bluetooth switched off by the user, on boards whose own controller holds internal RAM while it runs (the
+ * ESP32-S31): nothing starts it then, saved gamepads and speaker wait. Kept over restarts (NVS). */
+bool        lx_bt_can_switch(void);             /* this board has the switch */
+bool        lx_bt_enabled(void);
+void        lx_bt_enable(bool on);              /* returns at once, the stack stops / starts on its task */
+
 /* USB dongle */
 bool        lx_bt_dongle_present(void);
 const char *lx_bt_dongle_name(void);            /* "" when none */

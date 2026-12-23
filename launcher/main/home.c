@@ -1882,6 +1882,7 @@ static void wifi_tick(void)
  * from the list pairs as a controller, anything else as the speaker. */
 
 static lv_obj_t *s_bt_btn, *s_bt_scr, *s_bt_status, *s_bt_pads, *s_bt_list, *s_bt_note;
+static lv_obj_t *s_bt_btn_text, *s_bt_switch;      /* the switch: boards with lx_bt_can_switch() only */
 static lv_obj_t *s_bt_back, *s_bt_scan, *s_bt_onoff, *s_bt_forget, *s_bt_padforget;
 static bool s_bt_scanning;
 static EXT_RAM_BSS_ATTR lx_bt_found_t s_bt_found[LX_BT_MAX_FOUND];
@@ -1890,10 +1891,11 @@ static void bt_focus(void)
 {
     lv_obj_t *keep = s_focused;
     bool fixed = keep == s_bt_back || keep == s_bt_scan || keep == s_bt_onoff || keep == s_bt_forget ||
-                 keep == s_bt_padforget;
+                 keep == s_bt_padforget || (keep && keep == s_bt_switch);
     if (fixed) lv_obj_remove_state(keep, LV_STATE_FOCUSED);
     focus_clear_list();
     focus_add(s_bt_back);
+    if (s_bt_switch) focus_add(s_bt_switch);
     focus_add(s_bt_scan);
     focus_add(s_bt_onoff);
     focus_add(s_bt_forget);
@@ -1911,7 +1913,8 @@ static void on_bt_scan(lv_event_t *ev)
         s_bt_scanning = true;
         lv_list_add_text(s_bt_list, "Searching... (put the speaker or controller in pairing mode)");
     } else {
-        lv_list_add_text(s_bt_list, "Plug a USB Bluetooth dongle into the board first");
+        lv_list_add_text(s_bt_list, lx_bt_enabled() ? "Plug a USB Bluetooth dongle into the board first"
+                                                    : "Switch Bluetooth on first (top right)");
     }
     bt_focus();
 }
@@ -1926,6 +1929,23 @@ static void on_bt_open(lv_event_t *ev)
 }
 
 static void on_bt_back(lv_event_t *ev) { show_settings(); }
+
+/* The Settings button says when Bluetooth is off: a saved gamepad does not connect then */
+static void bt_btn_show(void)
+{
+    static int shown = -1;
+    if (!s_bt_btn_text || shown == lx_bt_enabled()) return;
+    shown = lx_bt_enabled();
+    lv_label_set_text(s_bt_btn_text, shown ? LV_SYMBOL_BLUETOOTH " Bluetooth" : LV_SYMBOL_BLUETOOTH " Bluetooth: off");
+}
+
+static void on_bt_switch(lv_event_t *ev)
+{
+    lx_bt_enable(lv_obj_has_state(s_bt_switch, LV_STATE_CHECKED));
+    s_bt_scanning = false;
+    lv_obj_clean(s_bt_list);
+    bt_focus();
+}
 
 static void on_bt_onoff(lv_event_t *ev)
 {
@@ -1952,6 +1972,16 @@ static void build_bt_screen(void)
     s_bt_back = wifi_button(s_bt_scr, 16, 14, 56, LV_SYMBOL_LEFT, on_bt_back);
     lv_obj_t *t = label(s_bt_scr, &lv_font_montserrat_28, C_TEXT, "Bluetooth");
     lv_obj_set_pos(t, 92, 20);
+    if (lx_bt_can_switch()) {
+        s_bt_switch = lv_switch_create(s_bt_scr);
+        lv_obj_set_pos(s_bt_switch, 776 + s_dx - 56, 22);
+        lv_obj_set_size(s_bt_switch, 52, 32);
+        lv_obj_set_style_bg_color(s_bt_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_width(s_bt_switch, 3, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_color(s_bt_switch, C_ACCENT, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_pad(s_bt_switch, 6, LV_STATE_FOCUSED);
+        lv_obj_add_event_cb(s_bt_switch, on_bt_switch, LV_EVENT_VALUE_CHANGED, NULL);
+    }
     s_bt_status = label(s_bt_scr, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_pos(s_bt_status, 24, 70);
     lv_obj_set_width(s_bt_status, 752 + s_dx);
@@ -1992,7 +2022,12 @@ static void bt_tick(void)
     lx_bt_pad_t pads[LX_BT_MAX_PADS];
     int np = lx_bt_pads_list(pads, LX_BT_MAX_PADS), linked = 0;
     for (int i = 0; i < np; i++) linked += pads[i].connected;
-    if (!lx_bt_dongle_present())
+    if (s_bt_switch && lv_obj_has_state(s_bt_switch, LV_STATE_CHECKED) != lx_bt_enabled())
+        lv_obj_set_state(s_bt_switch, LV_STATE_CHECKED, lx_bt_enabled());
+    if (!lx_bt_enabled())
+        snprintf(buf, sizeof(buf), LV_SYMBOL_BLUETOOTH " Off, which leaves more memory for apps (%d KB free now)",
+                 (int)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    else if (!lx_bt_dongle_present())
         snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " No USB Bluetooth dongle. The Wi-Fi chip has no Bluetooth audio.");
     else if (!spk[0])
         snprintf(buf, sizeof(buf), LV_SYMBOL_AUDIO " %s. No speaker yet: Scan and pick one.", lx_bt_dongle_name());
@@ -2011,7 +2046,7 @@ static void bt_tick(void)
         int o = snprintf(buf, sizeof(buf), LV_SYMBOL_KEYBOARD " ");
         for (int i = 0; i < np && o < (int)sizeof(buf); i++)
             o += snprintf(buf + o, sizeof(buf) - o, "%s%.20s (%s)", i ? ", " : "", pads[i].name,
-                          pads[i].connected ? "connected" : "press its home button");
+                          pads[i].connected ? "connected" : lx_bt_enabled() ? "press its home button" : "Bluetooth is off");
     }
     lv_label_set_text(s_bt_pads, buf);
     lv_label_set_text(lv_obj_get_child(s_bt_onoff, 0), lx_bt_speaker_enabled() ? "Disconnect" : "Connect");
@@ -2189,7 +2224,9 @@ static void build_settings(void)
         lv_obj_set_style_outline_width(s_bt_btn, 3, LV_STATE_FOCUSED);
         lv_obj_set_style_outline_color(s_bt_btn, C_ACCENT, LV_STATE_FOCUSED);
         lv_obj_set_style_outline_pad(s_bt_btn, 3, LV_STATE_FOCUSED);
-        lv_obj_center(label(s_bt_btn, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_BLUETOOTH " Bluetooth"));
+        s_bt_btn_text = label(s_bt_btn, &lv_font_montserrat_20, C_TEXT, "");
+        lv_obj_center(s_bt_btn_text);
+        bt_btn_show();
         lv_obj_add_event_cb(s_bt_btn, on_bt_open, LV_EVENT_CLICKED, NULL);
         build_bt_screen();
     }
@@ -2243,6 +2280,7 @@ static void usb_floppy_capacity(uint64_t bytes, char *out, size_t cap)
 
 static void refresh_info(void)
 {
+    bt_btn_show();
     const bsp_info_t *b = bsp_info();
     uint64_t total = 0, free_b = 0;
     bool card = !s_sd_busy && bsp_sdcard_mounted() && esp_vfs_fat_info("/sd", &total, &free_b) == ESP_OK;

@@ -12,6 +12,7 @@
 /* lx_bt.c: jobs on the "lx_bt" task (internal stack) */
 int  lx_bt_run(int (*fn)(void *), void *arg);       /* waits for the result */
 void lx_bt_post(void (*fn)(void *), void *arg);     /* does not wait */
+void lx_bt_native_init(void);                       /* lx_bt_native.c: reads the on/off switch, first of all */
 void lx_bt_transport_lost(void);                    /* the dongle went away under the stack */
 bool lx_bt_app_holds(void);                         /* an app has the stack (its BLE interface) */
 

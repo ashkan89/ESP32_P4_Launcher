@@ -428,7 +428,7 @@ static void lost_job(void *a)
 {
     (void)a;
     if (!s_running || !s_classic) return;
-    ESP_LOGW(TAG, "the Bluetooth dongle went away: stack stopped");
+    ESP_LOGW(TAG, "the Bluetooth controller went away: stack stopped");
     stop_stack();
 }
 
@@ -454,6 +454,12 @@ uint32_t lx_bt_generation(void)    { return s_gen; }
 bool     lx_bt_dongle_present(void) { return lx_bt_usb_present(); }
 const char *lx_bt_dongle_name(void) { return lx_bt_usb_present() ? lx_bt_usb_name() : ""; }
 
+#if !LX_BT_NATIVE
+bool lx_bt_can_switch(void) { return false; }
+bool lx_bt_enabled(void)    { return true; }
+void lx_bt_enable(bool on)  { (void)on; }
+#endif
+
 void lx_bt_init(void)
 {
     if (s_jobq) return;
@@ -462,6 +468,9 @@ void lx_bt_init(void)
         ESP_LOGE(TAG, "no lx_bt task");
         return;
     }
+#if LX_BT_NATIVE
+    lx_bt_native_init();
+#endif
     lx_bt_speaker_init();
     lx_bt_pads_init();
     lx_bt_usb_init();
@@ -506,6 +515,7 @@ static const char *dl_status(void)
     const uint8_t *ba = s_running ? esp_bt_dev_get_address() : NULL;
     OUT("{\"dongle\": ");
     json_str(&o, end, lx_bt_dongle_name());
+    if (lx_bt_can_switch()) OUT(", \"enabled\": %d", lx_bt_enabled());
     OUT(", \"running\": %d, \"classic\": %d, \"users\": %d, \"addr\": \"", s_running, s_classic, s_users);
     if (ba) OUT("%02X:%02X:%02X:%02X:%02X:%02X", ba[0], ba[1], ba[2], ba[3], ba[4], ba[5]);
     char un[96];
@@ -565,6 +575,11 @@ const char *lx_bt_devlink(const char *cmd)
 {
     uint8_t a[6];
     if (!cmd || !cmd[0] || !strcmp(cmd, "status")) return dl_status();
+    if (!strcmp(cmd, "on") || !strcmp(cmd, "off")) {
+        if (!lx_bt_can_switch()) return "this board has no Bluetooth switch";
+        lx_bt_enable(cmd[1] == 'n');
+        return "ok";
+    }
     if (!strcmp(cmd, "scan")) return lx_bt_speaker_scan() ? "scanning" : "no dongle";
     if (!strcmp(cmd, "results")) return dl_results();
     if (!strncmp(cmd, "pair ", 5) && parse_addr(cmd + 5, a)) {
@@ -587,7 +602,7 @@ const char *lx_bt_devlink(const char *cmd)
     }
     if (!strcmp(cmd, "forget-speaker")) { lx_bt_speaker_forget(); return "ok"; }
     if (!strcmp(cmd, "forget-pads")) { lx_bt_pads_forget_all(); return "ok"; }
-    return "commands: status | scan | results | pair <addr> | speaker <addr> [name] | speaker on|off | "
+    return "commands: status | on | off | scan | results | pair <addr> | speaker <addr> [name] | speaker on|off | "
            "forget-speaker | forget-pads";
 }
 
@@ -595,6 +610,9 @@ const char *lx_bt_devlink(const char *cmd)
 
 void        lx_bt_init(void) {}
 bool        lx_bt_supported(void) { return false; }
+bool        lx_bt_can_switch(void) { return false; }
+bool        lx_bt_enabled(void) { return true; }
+void        lx_bt_enable(bool on) { (void)on; }
 bool        lx_bt_acquire(int user, bool need_classic, volatile bool *abort) { (void)user; (void)need_classic; (void)abort; return false; }
 void        lx_bt_release(int user) { (void)user; }
 bool        lx_bt_running(void) { return false; }

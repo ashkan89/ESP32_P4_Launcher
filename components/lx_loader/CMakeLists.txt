@@ -8,7 +8,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES papp_abi esp_mm
-    PRIV_REQUIRES lx_common esp_psram bsp lx_comp lx_audio lx_input esp_timer heap esp_system lx_ui lx_net lx_usbdisk lwip mbedtls esp_hw_support fatfs bt ${hosted_component} usb lx_usbd esp_driver_gpio esp_driver_gptimer esp_hid esp_driver_jpeg espressif__esp_audio_codec
+    PRIV_REQUIRES lx_common esp_psram nvs_flash bsp lx_comp lx_audio lx_input esp_timer heap esp_system lx_ui lx_net lx_usbdisk lwip mbedtls esp_hw_support fatfs bt ${hosted_component} usb lx_usbd esp_driver_gpio esp_driver_gptimer esp_hid esp_driver_jpeg espressif__esp_audio_codec
 )
 
 if(IDF_TARGET STREQUAL "esp32s31")

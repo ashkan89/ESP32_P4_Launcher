@@ -30,7 +30,7 @@ launcher/                 ESP-IDF project (factory app; main.c + home.c = LVGL h
                           addresses, addr2line hint). Board: -DLX_BOARD=<id> (default guition_p4_43), or a family
 launcher_s31/             The ESP32-S31's launcher (guition_s31_7, Guition JC1060F570C, COM13): own thin project on ESP-IDF 6.1.1 around the
                           same launcher/main + components; docs/PORT_ESP32_S31.md = state, differences, display bandwidth (`info` lcd_underruns = display glitches
-                          since start), internal RAM; Settings "360 MHz" = CPU overclock (board_clock.c, bsp_cpu_boost, off after an error restart); Bluetooth = the chip's own controller (lx_bt_native.c, LX_BT_NATIVE). Not in releases
+                          since start), internal RAM; Settings "360 MHz" = CPU overclock (board_clock.c, bsp_cpu_boost, off after an error restart); Bluetooth = the chip's own controller (lx_bt_native.c, LX_BT_NATIVE; off switch on the Bluetooth screen = +69 KB internal RAM). Not in releases
 boards/<family>/          One image per chip family (docs/MULTI_BOARD_PLAN.md): members.txt = the boards linked in, sdkconfig.board =
                           the family's (a member's own is only for its single build), board/ = umbrella component. p4v1_sdio = guition_p4_7,
                           m5stack_tab5, guition_p4_43, waveshare_p4_7b; p4v3_sdio = guition_p4_7_v3, guition_p4_43_v3, waveshare_p4_35

@@ -616,7 +616,7 @@ def main():
     sub.add_parser("crash-clear")
     sub.add_parser("bootlog", help="messages logged while the board was starting")
     sub.add_parser("reboot")
-    p = sub.add_parser("bt", help="Bluetooth speaker and gamepads (test aid): status | scan | results | "
+    p = sub.add_parser("bt", help="Bluetooth speaker and gamepads (test aid): status | on | off (ESP32-S31) | scan | results | "
                        "pair ADDR | speaker ADDR [NAME] | speaker on|off | forget-speaker | forget-pads")
     p.add_argument("words", nargs="*", default=["status"])
     p.add_argument("--wait", action="store_true", help="scan: wait for the results")
