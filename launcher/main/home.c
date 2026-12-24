@@ -1304,6 +1304,9 @@ static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_
 static lv_obj_t *s_wifi_mode, *s_wifi_mode_note;
 static lv_obj_t *s_wifi_scan, *s_wifi_forget, *s_wifi_back, *s_pw_scr, *s_pw_title, *s_pw_text;
 static lv_obj_t *s_pw_kb, *s_find_kb;   /* the on-screen keyboards (onscreen_keyboards) */
+static lv_obj_t *s_pw_hint;             /* shown instead of s_pw_kb while a real keyboard is attached */
+static bool s_kb_wanted;                /* ... and the on-screen one was asked for all the same, until the screen closes */
+static void on_kb_wanted(lv_event_t *ev) { (void)ev; s_kb_wanted = true; }
 static lv_obj_t *s_web_btn, *s_web_info, *s_dl_btn, *s_dl_info;
 
 /* On-screen keyboard navigation (defined next to onscreen_keyboards, used from the builders) */
@@ -1607,6 +1610,14 @@ static void build_wifi_screens(void)
     lv_obj_set_style_text_font(s_pw_text, &lv_font_montserrat_24, 0);
     lv_keyboard_set_textarea(kb, s_pw_text);
     kb_shape(kb);
+    s_pw_hint = label(s_pw_scr, &lv_font_montserrat_20, C_DIM,
+                      LV_SYMBOL_KEYBOARD "  Type on the connected keyboard, then press Enter (Esc = back).\n\n"
+                      "Touch the screen for the on-screen keyboard.");
+    lv_obj_set_pos(s_pw_hint, 24, 128);
+    lv_obj_set_width(s_pw_hint, 752 + s_dx);
+    lv_obj_add_flag(s_pw_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_pw_scr, on_kb_wanted, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_pw_text, on_kb_wanted, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_CANCEL, NULL);
 }
@@ -2863,6 +2874,7 @@ static void build_find(void)
     lv_obj_set_style_anim_duration(s_find_text, 500, LV_PART_CURSOR);
     lv_obj_add_event_cb(s_find_text, on_find_changed, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s_find_text, on_find_text_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_find_text, on_kb_wanted, LV_EVENT_PRESSED, NULL);
     s_find_note = label(s_find_scr, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_pos(s_find_note, 644 + s_dx, 24);
     s_find_none = wifi_button(s_find_scr, 640 + s_dx, 8, 148, "None", on_find_none);   /* pick mode only */
@@ -3842,8 +3854,6 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
-/* The on-screen keyboards of the password and search screens: hidden while a real keyboard is attached
- * (a USB one, or the board's own), which types into those screens itself (poll_keys). */
 /* The on-screen keyboard is an lv_keyboard, i.e. a button matrix whose keys are not in s_focusable[],
  * so the launcher's spatial focus had nothing to land on and the pad could not type a password. Drive
  * the matrix instead: directions move its own selection, A replays the value-changed event LVGL sends
@@ -3882,9 +3892,18 @@ static void kb_enter(lv_obj_t *kb)
     lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
+/* The on-screen keyboards of the password and search screens: hidden while a real keyboard is attached
+ * (a USB one, or the board's own), which types into those screens itself (poll_keys). A touch or mouse click
+ * on the password screen or the search field, or a pad button on the password screen, brings them back: many
+ * gadgets (receivers, pads) only claim to be a keyboard. */
 static void onscreen_keyboards(void)
 {
-    const bool real = lx_input_keyboard_attached();
+    if (lv_screen_active() != s_pw_scr && (!s_find_scr || lv_screen_active() != s_find_scr)) s_kb_wanted = false;
+    const bool real = lx_input_keyboard_attached() && !s_kb_wanted;
+    if (s_pw_hint && lv_obj_has_flag(s_pw_hint, LV_OBJ_FLAG_HIDDEN) == real) {
+        if (real) lv_obj_remove_flag(s_pw_hint, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_pw_hint, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_t *kbs[2] = { s_pw_kb, s_find_kb };
     for (int i = 0; i < 2; i++) {
         if (!kbs[i] || lv_obj_has_flag(kbs[i], LV_OBJ_FLAG_HIDDEN) == real) continue;
@@ -3903,6 +3922,12 @@ static void poll_keys(void)
         s_last_input = esp_timer_get_time();
         int dx = 0, dy = 0, ok = 0, back = 0, menu = 0;
         if (ev.type == PAPP_EV_BUTTON_DOWN) {
+            if (lv_screen_active() == s_pw_scr && !screen_keyboard() &&
+                (ev.code == 0 || ev.code == 9 || (ev.code >= 16 && ev.code <= 19))) {
+                s_kb_wanted = true;             /* the pad asks for it: the next press works in it */
+                onscreen_keyboards();
+                continue;
+            }
             lv_obj_t *kb = screen_keyboard();
             if (kb) {
                 switch (ev.code) {
