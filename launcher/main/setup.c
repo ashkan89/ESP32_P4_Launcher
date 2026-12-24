@@ -252,6 +252,53 @@ bool setup_wanted(void)
     return true;
 }
 
+static void close_setup(void);
+
+/* A USB drive is mounted seconds after the home screen is up (behind a high-speed hub at ~5.5 s, the port starts over
+ * for it): with no card or drive yet, setup is not opened before BOOT_WAIT_US after start. One opened by itself and
+ * still at Welcome closes again when a drive that is set up arrives later than that. */
+#define BOOT_WAIT_US 8000000
+static bool s_boot_wait, s_boot_open;
+static uint32_t s_boot_gen;
+static bool s_boot_sd;
+
+static void boot_open(void)
+{
+    s_boot_wait = false;
+    s_boot_open = true;
+    setup_open(0);
+}
+
+void setup_at_boot(void)
+{
+    char vols[1][8];
+    s_boot_gen = lx_usbdisk_generation();
+    s_boot_sd = bsp_sdcard_mounted();
+    if (!setup_wanted()) return;
+    if (volumes(vols, 1) > 0 || esp_timer_get_time() > BOOT_WAIT_US) boot_open();
+    else s_boot_wait = true;
+}
+
+static void boot_tick(void)
+{
+    if (s_boot_open && s_step != ST_WELCOME) s_boot_open = false;       /* in use, or closed */
+    if (s_boot_wait && (s_step >= 0 || !home_showing())) s_boot_wait = false;   /* the user is doing something */
+    if (!s_boot_wait && !s_boot_open) return;
+    if (lx_usbdisk_generation() != s_boot_gen || bsp_sdcard_mounted() != s_boot_sd) {
+        s_boot_gen = lx_usbdisk_generation();
+        s_boot_sd = bsp_sdcard_mounted();
+        home_rescan();
+        const bool want = setup_wanted();
+        if (!want) {
+            ESP_LOGI(TAG, "a drive that is set up arrived: no setup needed");
+            if (s_boot_open) close_setup();
+            s_boot_wait = s_boot_open = false;
+        } else if (s_boot_wait || s_boot_step) boot_open();
+        return;
+    }
+    if (s_boot_wait && esp_timer_get_time() > BOOT_WAIT_US) boot_open();
+}
+
 static void close_setup(void)
 {
     lv_obj_t *old = s_scr;
@@ -1072,6 +1119,7 @@ void setup_tick(void)
         s_dl_run = -1;
         setup_open(step);
     }
+    boot_tick();
     if (s_step < 0 || lv_screen_active() != s_scr) return;      /* closed, or the keyboard / clock screen */
     static int64_t last;
     int64_t now = esp_timer_get_time();

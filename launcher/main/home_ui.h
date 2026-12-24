@@ -51,6 +51,8 @@ void home_launch(const char *path);                         /* starts the .papp 
 void home_launch_memory(const char *path, void *image, size_t image_len); /* takes ownership */
 bool home_show_dev(void);                                   /* Settings -> Show developer apps */
 int home_app_count(void);                                   /* apps found on the SD card and USB drives */
+void home_rescan(void);                                     /* reads the apps again (home need not be on screen) */
+bool home_showing(void);                                    /* the home screen is what is shown */
 bool home_after_error(void);                                /* this boot follows a crash, panic or watchdog */
 /* The text screen with its keyboard; done(text) on Enter, done(NULL) on cancel. done loads the next screen. */
 void ui_ask_text(const char *title, bool password, int max, void (*done)(const char *text));

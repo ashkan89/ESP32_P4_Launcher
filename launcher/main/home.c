@@ -2656,6 +2656,9 @@ static uint32_t files_changed(void)
     return lx_web_changes() + lx_devlink_app_changes();
 }
 
+void home_rescan(void) { scan_apps(); }
+bool home_showing(void) { return lv_screen_active() == s_home; }
+
 void show_home(void)
 {
     if (s_focused) lv_obj_remove_state(s_focused, LV_STATE_FOCUSED);    /* else it stays lit on Settings */
@@ -3146,6 +3149,7 @@ static void update_status(lv_timer_t *t)
         usb_gen = lx_usbdisk_generation();
         tick = 0;
         if (lv_screen_active() == s_home) refresh_home();
+        else s_web_seen = files_changed() + 1;  /* its apps: when home shows again */
         if (!bsp_sdcard_mounted()) {            /* the settings may be on that drive */
             lx_input_pad_reload_maps();
             lx_devlink_network_look();
@@ -4528,7 +4532,7 @@ esp_err_t home_start(void)
     show_crash_notice();
     autostart_begin();
     setup_init();
-    if (!s_auto_state && setup_wanted()) setup_open(0);
+    if (!s_auto_state) setup_at_boot();
 
     /* LVGL opens an icon's file while it draws: an SD error logged from down there needs more than 8 KB (it panicked) */
     xTaskCreatePinnedToCore(home_task, "home", HOME_STACK, NULL, 4, NULL, 0);
