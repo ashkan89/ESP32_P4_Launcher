@@ -773,8 +773,9 @@ static void update_wait(void)
     }
     if (s_upd_phase != 1 || st == LX_ONLINE_BUSY || st == LX_ONLINE_IDLE) return;
     s_upd_phase = 2;
-    char buf[200], ver[24];
+    char buf[200], ver[24], why[96];
     snprintf(ver, sizeof(ver), "%s", lx_update_online_version());
+    snprintf(why, sizeof(why), "%s", lx_update_online_error());
     lx_update_online_reset();
     if (st == LX_ONLINE_AVAILABLE) {
         ESP_LOGI(TAG, "launcher %s is out", ver);
@@ -795,13 +796,11 @@ static void update_wait(void)
         ui_focus_set(go);
         return;
     }
-    if (st == LX_ONLINE_FAILED) {
-        snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " Could not check: %s", lx_update_online_error());
-        lv_label_set_text(s_upd_note, buf);
-        return;
-    }
-    ESP_LOGI(TAG, "launcher %s is the latest", LX_LAUNCHER_VERSION);
-    s_upd_auto = true;                              /* nothing to ask */
+    /* Nothing to ask: up to date, or the check failed (the home screen checks again by itself). Waiting for "Skip"
+     * then led to a second press that skipped the apps, whose list was still being read. */
+    if (st == LX_ONLINE_FAILED) ESP_LOGW(TAG, "launcher check: %s", why);
+    else ESP_LOGI(TAG, "launcher %s is the latest", LX_LAUNCHER_VERSION);
+    s_upd_auto = true;
     show(ST_CHOOSE);
 }
 
@@ -861,10 +860,10 @@ static void build_choose(void)
     if (cat != STORE_CAT_READY) {
         bool failed = cat == STORE_CAT_FAILED;
         text(110, &lv_font_montserrat_20, failed ? C_ORANGE : C_DIM, failed ?
-             LV_SYMBOL_WARNING " The app list could not be read." : "Reading the app list...");
+             LV_SYMBOL_WARNING " The app list could not be read." :
+             "Reading the app list, up to half a minute...\n\nThen you pick the apps, emulators and games to install.");
         if (failed) ui_focus_set(button_right(LV_SYMBOL_REFRESH " Try again", 180, on_fetch_again));
-        lv_obj_t *skip = button_right("Skip " LV_SYMBOL_RIGHT, 160, on_next);
-        if (!failed) ui_focus_set(skip);
+        button_left("Skip", 120, on_next);          /* where the list has it; not focused: it is no "Next" */
         return;
     }
     if (!s_ent) s_ent = heap_caps_calloc(ENT_MAX, sizeof(store_entry_t), MALLOC_CAP_SPIRAM);
