@@ -14,8 +14,11 @@ idf.py -DLX_BOARD=guition_s31_7 -p COM13 build flash
 
 After flashing over USB the chip can stay in ROM download mode (strap register 0x48 instead of 0x58) and software resets
 don't leave it: press RESET or replug the board. The same over JTAG: arm the LP watchdog (0x20801000) for a full reset.
-Sometimes the USB link itself hangs after flashing (Windows: "A device attached to the system is not functioning"); then
-unplug every cable for 10 seconds (2026-12-23: dark after a full install, a first RESET press changed nothing, a hard reset did).
+Sometimes the USB link itself hangs after flashing (Windows: "A device attached to the system is not functioning"): the PC
+never saw the board leave and keeps its old USB address, where nobody answers. Only a new connection helps: unplug every cable for
+10 seconds (on 2026-12-23 a first RESET press changed nothing), or as administrator restart the device in Windows (`pnputil
+/restart-device`, not tried yet). Seen 2 of 2 times after two esptool runs chained with `--after no-reset` / `--before
+no-reset`, never with the default resets: don't chain them.
 
 Releases (preview, from 0.53.0): `tools/make_release.py` takes `launcher_s31/build` and writes `lx_s31g7.bin` (Settings → Update,
 `/usb/update/launcher.bin`) and `launcher_guition_s31_7_full.bin` (first install at 0x0). The update from a USB drive was tested
