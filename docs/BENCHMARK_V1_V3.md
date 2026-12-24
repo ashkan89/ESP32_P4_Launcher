@@ -178,3 +178,25 @@ python tools\perf_bench.py report                         # the table again from
   Only the Guition 7" boards have it so far (others answer "not supported").
 - `--settle 25` waits after each test while the launcher resumes the Wi-Fi; if the SD card fails anyway
   (finding 2) the script reboots the board and repeats that test once.
+
+## The v3.x chip at 440 MHz (Settings switch, off by default; 24 Dec 2026)
+
+`boards/guition_p4_7/board/board_clock.c`, `bsp_cpu_boost()`: the CPU's PLL at 40 MHz x 11 instead of x 10, switched while
+running. ESP-IDF and the chip's data sheet stop at 400 MHz, so this is overclocking: tested on one 7" v3 board, on a desk.
+`guition_p4_7_v3` only; the 4.3" v3 and the Waveshare 3.5" were not tried and have no switch.
+
+| | 400 MHz | 440 MHz | change |
+|---|---|---|---|
+| CoreMark, 1 / 2 cores | 1429 / 2808 | 1574 / 3096 | +10% |
+| SRAM read / write / copy (MB/s) | 695 / 1251 / 826 | 766 / 1377 / 910 | +10% |
+| 3D (engine in C), unseen buffer / on screen (fps) | 52.2 / 46.6 | 56.3 / 49.5 | +8% / +6% |
+| 3D with SIMD, unseen buffer / on screen (fps) | 56.4 / 49.4 | 60.9 / 52.1 | +8% / +5% |
+| PPA fill / scale 2x (Mpix/s) | 196 / 18.3 | 211 / 18.9 | +7% / +4% |
+| PSRAM | | | the same within the runs' spread |
+
+- 5 minutes of compared maths on both cores + sprites + Wi-Fi download + SD write/read/compare + sound, then 3 minutes of
+  maths alone: 0 errors, chip 44 C at most. Bluetooth scan, Doom II (GBA), Metal Slug and Quake ran.
+- Flash and PSRAM have their own PLLs and stay as they are. The memory / system and APB buses follow the CPU: 220 / 110 MHz,
+  ESP-IDF's limits are 200 / 100. The chip's automatic core voltage (PVT) stays on.
+- The PLL moves in 40 MHz steps: 460 is not one, 480 was not tried.
+- Off by itself after an error restart, or when the last start with it did not last 10 s, as on the ESP32-S31.

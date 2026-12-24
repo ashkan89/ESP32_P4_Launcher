@@ -68,6 +68,12 @@
 #include "freertos/task.h"
 
 static const char *TAG = "home";
+/* Measured with an error logged on every SD read: 8132 bytes used. The ESP32-S31 has little internal RAM */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define HOME_STACK 10240
+#else
+#define HOME_STACK 12288
+#endif
 
 /* Paths are capped on purpose; a longer one is cut, not overflowed */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
@@ -1230,7 +1236,8 @@ static void on_bat_switch(lv_event_t *ev)
     refresh_info();
 }
 
-/* Settings "360 MHz" (bsp_cpu_boost): NVS "cpuboost" = on, "cpub_try" = switched on and not yet run for 10 s.
+/* Settings "360 MHz" (ESP32-S31) / "440 MHz" (7" with a v3.x chip), bsp_cpu_boost:
+ * NVS "cpuboost" = on, "cpub_try" = switched on and not yet run for 10 s.
  * An error restart, or a start that finds cpub_try, turns it off: a board that can't take it always comes back. */
 static void boost_save(bool on, bool trying)
 {
@@ -2145,29 +2152,32 @@ static void build_settings(void)
     lv_obj_set_pos(s_dev_switch, 228, 10);
     /* Start at boot: the app picked in the search screen (autostart_pick), or none */
     lv_obj_t *at = label(dev, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_PLAY " At boot");
-    lv_obj_set_pos(at, 330, 14);
     s_auto_btn = lv_button_create(dev);
-    lv_obj_set_pos(s_auto_btn, 460, 6);
     /* A board that can't tell whether a battery is fitted asks here (the 7": s_dx = 224 leaves room) */
     const bool bat_ask = (bsp_info()->caps & BSP_CAP_BATTERY_ASK) && s_dx >= 200;
-    /* ... and one with a faster CPU speed has its switch in the same place */
-    const bool boost = !bat_ask && bsp_cpu_boost_mhz() && s_dx >= 200;
-    lv_obj_set_size(s_auto_btn, bat_ask || boost ? 280 : 280 + s_dx, 40);
+    /* ... and one with a faster CPU speed has its switch there (the 7" with a v3.x chip: both) */
+    const bool boost = bsp_cpu_boost_mhz() && s_dx >= 200;
+    const bool both = bat_ask && boost;             /* the row moves together, with a shorter app name */
+    const int auto_w = both ? 176 : bat_ask || boost ? 280 : 280 + s_dx;
+    const int bat_x = both ? 596 : 760, boost_x = both ? 778 : 760;
+    lv_obj_set_pos(at, both ? 294 : 330, 14);
+    lv_obj_set_pos(s_auto_btn, both ? 408 : 460, 6);
+    lv_obj_set_size(s_auto_btn, auto_w, 40);
     lv_obj_set_style_bg_color(s_auto_btn, C_BLUE, 0);
     lv_obj_set_style_outline_width(s_auto_btn, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_auto_btn, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(s_auto_btn, 3, LV_STATE_FOCUSED);
     s_auto_val = label(s_auto_btn, &lv_font_montserrat_20, C_TEXT, "");
-    lv_obj_set_width(s_auto_val, bat_ask || boost ? 260 : 260 + s_dx);
+    lv_obj_set_width(s_auto_val, auto_w - 20);
     lv_label_set_long_mode(s_auto_val, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_auto_val, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_auto_val);
     lv_obj_add_event_cb(s_auto_btn, on_auto_click, LV_EVENT_CLICKED, NULL);
     autostart_show();
     if (bat_ask) {
-        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_BATTERY_FULL " Battery"), 760, 14);
+        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_BATTERY_FULL " Battery"), bat_x, 14);
         s_bat_switch = lv_switch_create(dev);
-        lv_obj_set_pos(s_bat_switch, 760 + 128, 10);
+        lv_obj_set_pos(s_bat_switch, bat_x + (both ? 120 : 128), 10);
         lv_obj_set_style_bg_color(s_bat_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
         lv_obj_set_style_outline_width(s_bat_switch, 3, LV_STATE_FOCUSED);
         lv_obj_set_style_outline_color(s_bat_switch, C_ACCENT, LV_STATE_FOCUSED);
@@ -2178,9 +2188,9 @@ static void build_settings(void)
     if (boost) {
         char mhz[24];
         snprintf(mhz, sizeof(mhz), LV_SYMBOL_CHARGE " %d MHz", bsp_cpu_boost_mhz());
-        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, mhz), 760, 14);
+        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, mhz), boost_x, 14);
         s_boost_switch = lv_switch_create(dev);
-        lv_obj_set_pos(s_boost_switch, 760 + 128, 10);
+        lv_obj_set_pos(s_boost_switch, boost_x + (both ? 126 : 128), 10);
         lv_obj_set_style_bg_color(s_boost_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
         lv_obj_set_style_outline_width(s_boost_switch, 3, LV_STATE_FOCUSED);
         lv_obj_set_style_outline_color(s_boost_switch, C_ACCENT, LV_STATE_FOCUSED);
@@ -4520,7 +4530,8 @@ esp_err_t home_start(void)
     setup_init();
     if (!s_auto_state && setup_wanted()) setup_open(0);
 
-    xTaskCreatePinnedToCore(home_task, "home", 8192, NULL, 4, NULL, 0);
+    /* LVGL opens an icon's file while it draws: an SD error logged from down there needs more than 8 KB (it panicked) */
+    xTaskCreatePinnedToCore(home_task, "home", HOME_STACK, NULL, 4, NULL, 0);
     ESP_LOGI(TAG, "home screen up, %d apps", s_ninstalled);
     return ESP_OK;
 }
