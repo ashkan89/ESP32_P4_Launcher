@@ -335,7 +335,7 @@ esptool.py --chip esp32p4 -p COMx write_flash 0x0 launcher_guition_p4_43_full.bi
 ```
 
 For the ESP32-S31 board use a current esptool (tested with 5.7.0) and `--chip esp32s31`:
-`esptool --chip esp32s31 -p COMx write-flash 0x0 launcher_guition_s31_7_full.bin`, then press RESET (still dark: unplug every cable for 10 seconds).
+`esptool --chip esp32s31 -p COMx --no-stub write-flash 0x0 launcher_guition_s31_7_full.bin`, then press RESET (still dark: unplug every cable for 10 seconds).
 
 **Which chip do I have?** Newer Guition 4.3" and 7" boards carry a rev v3.x ESP32-P4. An image runs on one
 chip generation only, so these have their own image. On the ESP Tool page, the log after **Connect**
