@@ -77,6 +77,12 @@ Releases (preview, from 0.53.0): `tools/make_release.py` takes `launcher_s31/bui
   15.7 KB, now 39.7 KB. It costs no speed: SNES runs at 59-60 fps and NES shows 39.8 fps (the panel's 40 Hz) with FAST in
   either memory. `min_internal` in `info` reads far too low here (IDF
   adds up each heap region's own minimum): poll `free_internal` instead.
+- Where the internal RAM goes, against the 7" P4 v3 (~297 KB free at the home screen): the chip has 128 KB less, its own Wi-Fi
+  takes ~55 KB and its own Bluetooth controller ~45 KB (on the P4 both run in the C6), and ~21 KB more is code and data, of
+  which the radio code is the largest part. Wi-Fi receive buffers (static / window), free at the home screen / lowest in the
+  first 30 s (sampled every 0.5 ms, Bluetooth on) / download from the local network at -72 dBm, 5 x 6 s a run:
+  16/32 = 52 / 32.7 KB, 3.7 and 3.9 Mbit/s; 12/24 = 59 / 39.5 KB, 3.5; 8/16 (in use) = 66 / 46.5 KB, 3.8 and 3.4. Not measured
+  close to the access point, where a small window could cost more.
 - After `papp_dev.py reboot` (2 of 2; once after a JTAG reset too) DevLink looks dead although the board runs: commands arrive
   and are carried out, but no reply leaves (USB-Serial-JTAG: `serial_in_ep_data_free` stays 0, no IN_EMPTY interrupt; setting
   `wr_done` by hand does not help). A full reset (RESET, or the LP watchdog over JTAG) cures it. Cause not found.
