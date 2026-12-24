@@ -32,7 +32,7 @@ Releases (preview, from 0.53.0): `tools/make_release.py` takes `launcher_s31/bui
 | Touch (GT911, polled) | works |
 | Apps (loading, threads, FAST memory) | smoke tests and `ppa_test` pass (`irq_test` has no free pins here); executable memory for JITs (gba) not tried |
 | Wi-Fi (in the chip), NTP, Store catalogue | works |
-| USB host: drives | works (high speed); gamepads, keyboards and hubs not tried |
+| USB host: drives | works (high speed); a high-speed hub with a drive, a DualShock 4 and a keyboard: all found, port at full speed |
 | Clock chip (RX8025T) | set and read back; not tried over a power cut |
 | Audio (ES8389) | initialises and plays; not listened to |
 | SD card | pins checked with the schematic, not tried with a card; without one, apps, setup, the Wi-Fi network and the launcher's own files live on a USB drive (docs/USB_DRIVES.md) |
@@ -83,6 +83,9 @@ Releases (preview, from 0.53.0): `tools/make_release.py` takes `launcher_s31/bui
   first 30 s (sampled every 0.5 ms, Bluetooth on) / download from the local network at -72 dBm, 5 x 6 s a run:
   16/32 = 52 / 32.7 KB, 3.7 and 3.9 Mbit/s; 12/24 = 59 / 39.5 KB, 3.5; 8/16 (in use) = 66 / 46.5 KB, 3.8 and 3.4. Not measured
   close to the access point, where a small window could cost more.
+- USB library 1.7.0 (IDF 6): a high-speed hub turned away by the launcher left the root port dead: the refused device is freed
+  before the power-off, and the library never recovers a port whose disconnect finds no device. `port_power_retry` in
+  lx_input_usb.c recovers it after 1 s (a one-off "Failed to issue root port reset" in the log is part of that).
 - After `papp_dev.py reboot` (2 of 2; once after a JTAG reset too) DevLink looks dead although the board runs: commands arrive
   and are carried out, but no reply leaves (USB-Serial-JTAG: `serial_in_ep_data_free` stays 0, no IN_EMPTY interrupt; setting
   `wr_done` by hand does not help). A full reset (RESET, or the LP watchdog over JTAG) cures it. Cause not found.

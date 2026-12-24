@@ -143,9 +143,11 @@ static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
 }
 #endif
 
+static void *s_hcd_port;            /* the port's handle in IDF's HCD, for port_power_retry */
 esp_err_t __real_hcd_port_command(void *port, int command);
 esp_err_t __wrap_hcd_port_command(void *port, int command)
 {
+    s_hcd_port = port;
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
     if (command == 0) usb_port_speed_setup();       /* POWER_ON */
     esp_err_t e = __real_hcd_port_command(port, command);
@@ -836,6 +838,26 @@ static void hid_task(void *arg)
     }
 }
 
+/* The port could not be powered on again. With the USB library 1.7.0 (ESP32-S31) a refused hub is freed before the
+ * power-off; the disconnect that follows puts the port into its recovery state, but the library finds no device for it
+ * and never recovers the port: it stays dead. usb_lib_task tries on, and after a second (the library has handled all it
+ * had, its own recovery would assert after ours) recovers the port itself. hcd_port_recover (private hcd.h) does
+ * nothing unless the port is in that state with no pipe or event left. */
+esp_err_t hcd_port_recover(void *port);
+static bool s_port_off;
+static TickType_t s_port_off_tick;
+
+static void port_power_retry(void)
+{
+    if (usb_host_lib_set_root_port_power(true) != ESP_OK) {
+        if (!s_hcd_port || xTaskGetTickCount() - s_port_off_tick < pdMS_TO_TICKS(1000)) return;
+        if (hcd_port_recover(s_hcd_port) != ESP_OK || usb_host_lib_set_root_port_power(true) != ESP_OK) return;
+    }
+    s_port_off = false;
+    ESP_LOGI(TAG, "USB root port powered on again after %d ms",
+             (int)pdTICKS_TO_MS(xTaskGetTickCount() - s_port_off_tick));
+}
+
 static void port_power_cycle(void)
 {
     esp_err_t power_err = usb_host_lib_set_root_port_power(false);
@@ -843,7 +865,10 @@ static void port_power_cycle(void)
         vTaskDelay(pdMS_TO_TICKS(250));
         power_err = usb_host_lib_set_root_port_power(true);
     }
-    if (power_err != ESP_OK) ESP_LOGW(TAG, "USB root-port power cycle failed: %s", esp_err_to_name(power_err));
+    s_port_off = power_err != ESP_OK;
+    s_port_off_tick = xTaskGetTickCount();
+    if (power_err != ESP_OK) ESP_LOGW(TAG, "USB root-port power cycle failed: %s, trying again", esp_err_to_name(power_err));
+    else ESP_LOGI(TAG, "USB root port power-cycled after all devices were freed");
 }
 
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
@@ -891,8 +916,7 @@ static void usb_lib_task(void *arg)
              * another physical disconnect. Power-cycle it after the device tree
              * has been fully released so a hub reconnect can enumerate again. */
             port_power_cycle();
-            ESP_LOGI(TAG, "USB root port power-cycled after all devices were freed");
-        }
+        } else if (s_port_off) port_power_retry();
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
         else if (s_cycle_port && xTaskGetTickCount() - s_cycle_tick > pdMS_TO_TICKS(500)) {
             /* A high-speed hub was turned away: power the port off; the ALL_FREE that
